@@ -199,6 +199,8 @@ struct BridgedPassContext {
   OptionalBridgedDeclObj lookupUniqueModuleValue(BridgedStringRef name) const;
   SWIFT_IMPORT_UNSAFE static BridgedDeclContext
   getOrCreateSynthesizedFileContext(BridgedSourceFile sourceFile);
+  static BridgedDeclObj
+  createAutoDiffBranchTracingEnumCase(BridgedDeclObj elementDecl);
 
   // SIL modifications
 
@@ -282,6 +284,10 @@ struct BridgedPassContext {
       BridgedArrayRef bridgedDifferentiableFunctionArgs,
       BridgedFunction applySiteCallee) const;
   BridgedOwnedString mangleWithChangedRepresentation(BridgedFunction applySiteCallee) const;
+
+  BridgedOwnedString mangleAutoDiffBranchTracingEnum(
+      BridgedStringRef prefix, BridgedASTType schema, BridgedFunction vjp,
+      BridgedSourceFile sourceFile) const;
 
   bool inlineFunction(BridgedInstruction apply, bool mandatoryInline) const;
   void eraseFunction(BridgedFunction function) const;

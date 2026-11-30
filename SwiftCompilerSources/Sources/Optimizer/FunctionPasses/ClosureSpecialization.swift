@@ -112,8 +112,8 @@ func runClosureSpecialization(function: Function, isRootInvocation: Bool, contex
 /// can think of VJPs as functions that "differentiate" an original function and Pullbacks as the calculated
 /// "derivative" of the original function.
 ///
-/// VJPs always return a tuple of 2 values -- the original result and the Pullback. Pullbacks are essentially a chain
-/// of closures, where the closure-contexts are implicitly used as the so-called "tape" during the reverse
+/// VJPs return the original result(s) and the Pullback. Pullbacks are essentially a chain
+/// of closures whose captured values are used during the reverse
 /// differentiation process. It is this chain of closures contained within the Pullbacks that this optimization aims
 /// to optimize via closure specialization.
 ///
@@ -202,11 +202,7 @@ let autodiffClosureSpecialization = FunctionPass(name: "autodiff-closure-special
   repeat {
     var changed = false
 
-    guard let returnInst = function.returnInstruction,
-      let tupleInst = returnInst.returnedValue.definingInstruction as? TupleInst,
-      let lastTupleOp = tupleInst.operands.last,
-      let partialApplyInst = lastTupleOp.value.definingInstruction as? PartialApplyInst,
-      partialApplyInst.uses.singleUse?.instruction == tupleInst
+    guard let partialApplyInst = getPartialApplyOfPullbackInExitVJPBB(vjp: function)
     else {
       break
     }
@@ -1349,6 +1345,23 @@ private extension BasicBlock {
   }
 }
 
+private extension PartialApplyInst {
+  func captureValueForBTE(_ operand: Operand) -> Value? {
+    let value = operand.value
+    // A mutable capture's SIL box cannot be stored in an AST enum payload.
+    guard !value.type.isBox else { return nil }
+    guard value.type.isAddress else { return value }
+
+    // Only this partial_apply may take the value from the initialized stack slot.
+    guard convention(of: operand) == .indirectInGuaranteed,
+          let slot = value as? AllocStackInst, slot.uses.dropFirst(3).isEmpty,
+          let store = slot.uses.singleUser(ofType: StoreInst.self), case .initialize = store.storeOwnership,
+          slot.uses.singleUser(ofType: PartialApplyInst.self) == self,
+          slot.uses.singleUser(ofType: DeallocStackInst.self) != nil else { return nil }
+    return store.source
+  }
+}
+
 // Consider the code snippet below. This is what returning basic block of VJP usually ends with.
 //   // function_ref pullback of foo(_:)
 //   %pullbackOfFoo = function_ref @$pullbackOfFoo : $@convention(thin) (Float, _AD__$foo_bbA__Pred__src_0_wrt_0) -> Float
@@ -1372,17 +1385,15 @@ private func getPartialApplyOfPullbackInExitVJPBB(vjp: Function) -> PartialApply
   }
 
   func handleConvertFunctionOrPartialApply(inst: Instruction) -> PartialApplyInst? {
+    var inst = inst
+    while let cfi = inst as? ConvertFunctionInst {
+      guard cfi.conversionKind == .ordinary,
+            let source = cfi.fromFunction.definingInstruction else { return nil }
+      inst = source
+    }
     if let pai = inst as? PartialApplyInst {
       log("getPartialApplyOfPullbackInExitVJPBB: success")
       return pai
-    }
-    if let cfi = inst as? ConvertFunctionInst {
-      if let pai = cfi.fromFunction as? PartialApplyInst {
-        log("getPartialApplyOfPullbackInExitVJPBB: success")
-        return pai
-      }
-      log("getPartialApplyOfPullbackInExitVJPBB: fromFunction operand of convert_function instruction is not defined by partial_apply instruction, aborting")
-      return nil
     }
     log("getPartialApplyOfPullbackInExitVJPBB: unexpected instruction type, aborting")
     return nil
@@ -1419,10 +1430,12 @@ private func getPartialApplyOfPullbackInExitVJPBB(vjp: Function) -> PartialApply
 // The code below for each 'some' optional value (%optionalWrapper1 in the example above) finds the corresponding
 // 'none' optional value and saves info about found value to allow further specialization. Pay attention to
 // exact same names for branch tracing enum cases used for payload tuples in both cases (bbK in the example above).
-private func findOptionalNoneMatchingOptionalSome(in vjp: Function, closuresInBTE: [ClosureInBTE]) -> [ClosureInBTE] {
+private func findOptionalNoneMatchingOptionalSome(in vjp: Function, closuresInBTE: [ClosureInBTE],
+                                                  bteTypes: Set<Type>) -> [ClosureInBTE]? {
   let branchTracingEnumInstructions: [EnumInst] = vjp.instructions.filter { $0 is EnumInst }.map {
     $0 as! EnumInst
   }.filter { $0.type.isBranchTracingEnum(in: vjp) }
+    .filter { bteTypes.contains(remapType(type: $0.type, function: vjp)) }
 
   var closuresInBTEForOptionalNone = [ClosureInBTE]()
 
@@ -1437,30 +1450,35 @@ private func findOptionalNoneMatchingOptionalSome(in vjp: Function, closuresInBT
     // In terms of the example above, enumCase.name is now equal to "bbK".
 
     let bteWithNoneArr = branchTracingEnumInstructions.filter {
-      $0.caseName == enumCase.name && $0.type != enumCase.enumType(in: vjp)
+      $0.caseName == enumCase.name && $0.type != remapType(type: closureInBTE.enumType, function: vjp)
     }
-    guard let bteWithNone = bteWithNoneArr.singleElement else {
-      assert(bteWithNoneArr.isEmpty)
-      continue
+    guard let first = bteWithNoneArr.first else { continue }
+    let noneType = remapType(type: first.type, function: vjp)
+
+    for bteWithNone in bteWithNoneArr {
+      guard remapType(type: bteWithNone.type, function: vjp) == noneType,
+            bteWithNone.caseIndex == first.caseIndex,
+            let payloadTuple = bteWithNone.payload as? TupleInst,
+            let operand = payloadTuple.operands.last,
+            let optionalNone = operand.value as? EnumInst,
+            optionalNone.type == closureInBTE.optionalWrapper!.type, optionalNone.isOptionalNone
+      else { return nil }
+
+      closuresInBTEForOptionalNone.append(ClosureInBTE(
+        closure: closureInBTE.closure,
+        adapters: closureInBTE.adapters,
+        optionalWrapper: optionalNone,
+        useInPayload: operand,
+        enumType: bteWithNone.type,
+        enumCase: bteWithNone.type.getEnumCases(in: vjp)![bteWithNone.caseIndex]!
+      ))
     }
-
-    let payloadTuple = bteWithNone.operands.singleElement!.value as! TupleInst
-    let optionalNone = payloadTuple.operands.last!.value as! EnumInst
-    assert(optionalNone.isOptionalNone)
-
-    closuresInBTEForOptionalNone.append(ClosureInBTE(
-      closure: closureInBTE.closure,
-      subsetThunk: closureInBTE.subsetThunk,
-      optionalWrapper: optionalNone,
-      useInPayload: payloadTuple.operands.last!,
-      enumCase: bteWithNone.type.getEnumCases(in: vjp)![bteWithNone.caseIndex]!
-    ))
   }
 
   return closuresInBTEForOptionalNone
 }
 
-typealias BTEPayloadArgOfPbBBInfo = (arg: Argument, enumCase: EnumCase, throwingSuccessor: BasicBlock?)
+typealias BTEPayloadArgOfPbBBInfo = (arg: Argument, enumType: Type, enumCase: EnumCase, throwingSuccessor: BasicBlock?)
 
 // Consider a basic block argument which is a payload tuple of a branch tracing enum payload case.
 // The last element type of this tuple might be not a closure type, but an optional of a closure type.
@@ -1481,27 +1499,24 @@ typealias BTEPayloadArgOfPbBBInfo = (arg: Argument, enumCase: EnumCase, throwing
 private func getSuccessorForOptionalSome(arg: Argument) -> BasicBlock? {
   let bb = arg.parentBlock
   guard let sei = bb.terminator as? SwitchEnumInst,
-        sei.enumOp.type.isOptional
+        sei.enumOp.type.isOptional, bb.successors.count == 2
   else {
     return nil
   }
-  assert(bb.successors.count == 2)
 
   if let tei = sei.enumOp.definingInstruction as? TupleExtractInst {
-    if tei.tuple != arg {
+    if tei.tuple != arg || tei.fieldIndex + 1 != arg.type.tupleElements.count {
       return nil
     }
-    assert(tei.fieldIndex + 1 == arg.type.tupleElements.count)
   } else if let dti = sei.enumOp.definingInstruction as? DestructureTupleInst {
-    if dti.tuple != arg {
+    if dti.tuple != arg || dti.results.last! != sei.enumOp {
       return nil
     }
-    assert(dti.results.last! == sei.enumOp)
   } else {
     return nil
   }
 
-  return sei.getUniqueSuccessor(forCaseIndex: Builder.optionalSomeCaseIndex)!
+  return sei.getSuccessor(forCaseIndex: Builder.optionalSomeCaseIndex)
 }
 
 // If the pullback's basic block has an argument which is a payload tuple of the
@@ -1560,10 +1575,14 @@ private func getBTEPayloadArgOfPbBBInfo(_ bb: BasicBlock, vjp: Function)
         continue
       }
 
+      let boundType = remapType(type: enumType, function: vjp)
+      guard let enumCase = boundType.getEnumCases(in: vjp)?[uedi.caseIndex] else { continue }
+
       log("getBTEPayloadArgOfPbBBInfo: success")
       return BTEPayloadArgOfPbBBInfo(
         arg: arg,
-        enumCase: enumType.getEnumCases(in: vjp)![uedi.caseIndex]!,
+        enumType: boundType,
+        enumCase: enumCase,
         throwingSuccessor: getSuccessorForOptionalSome(arg: arg)
       )
     }
@@ -1576,10 +1595,15 @@ private func getBTEPayloadArgOfPbBBInfo(_ bb: BasicBlock, vjp: Function)
         continue
       }
 
+      let boundType = remapType(type: enumType, function: vjp)
+      guard let index = sei.getUniqueCase(forSuccessor: bb),
+            let enumCase = boundType.getEnumCases(in: vjp)?[index] else { continue }
+
       log("getBTEPayloadArgOfPbBBInfo: success")
       return BTEPayloadArgOfPbBBInfo(
         arg: arg,
-        enumCase: enumType.getEnumCases(in: vjp)![sei.getUniqueCase(forSuccessor: bb)!]!,
+        enumType: boundType,
+        enumCase: enumCase,
         throwingSuccessor: getSuccessorForOptionalSome(arg: arg)
       )
     }
@@ -1594,25 +1618,15 @@ private extension Instruction {
     switch self {
     case let tttf as ThinToThickFunctionInst where tttf.callee is FunctionRefInst:
       return tttf
-    // TODO: figure out what to do with non-inout indirect arguments
-    // https://forums.swift.org/t/non-inout-indirect-types-not-supported-in-closure-specialization-optimization/70826
     case let pai as PartialApplyInst
-    where pai.callee is FunctionRefInst && pai.hasOnlySupportedIndirectArguments:
+    where pai.callee is FunctionRefInst:
+      // The pullback cannot reconstruct the VJP's opened type metadata and witnesses.
+      guard !pai.substitutionMap.replacementTypes.contains(where: { $0.hasExistentialArchetype }),
+            pai.argumentOperands.allSatisfy({ pai.captureValueForBTE($0) != nil }) else { return nil }
       return pai
     default:
       return nil
     }
-  }
-
-  var asSubsetThunk: PartialApplyInst? {
-    guard let pai = self as? PartialApplyInst,
-          pai.argumentOperands.singleElement != nil,
-          let function = pai.referencedFunction,
-          function.isAutodiffSubsetParametersThunk
-    else {
-      return nil
-    }
-    return pai
   }
 
   var asOptionalWrapper: EnumInst? {
@@ -1633,9 +1647,8 @@ private extension Instruction {
 // non-specializable and return no uses as for now.
 //
 // Also note that the closure might be used in a BTE payload not directly but after
-// "wrapping" it in either an optional or an autodiff subset parameters thunk. If such a "wrapper"
-// is detected, we only allow it as a single direct use of closure and then search for BTE payload
-// uses of that wrapper.
+// "wrapping" it in function conversions, reabstraction or subset thunks, or an optional.
+// Each wrapper must be the previous value's sole non-debug use.
 //
 // Considering the code below, the function will find:
 // - for %closure1: uses in %payload11 and %payload12;
@@ -1663,21 +1676,44 @@ private extension Instruction {
 //   %bte31 = enum $_AD__$xxx, #_AD__$xxx.bbXXX!enumelt, %payload31
 //   %payload32 = tuple (..., %optionalWrapper, ...)
 //   %bte32 = enum $_AD__$xxx, #_AD__$xxx.bbXXX!enumelt, %payload32
-private func findBTEUses(for rootClosure: SingleValueInstruction) -> [ClosureInBTE] {
+private func findBTEUses(for rootClosure: SingleValueInstruction) -> [ClosureInBTE]? {
   log("findBTEUses: running for \(rootClosure)")
   let vjp = rootClosure.parentFunction
   var closuresInBTE = [ClosureInBTE]()
 
-  let subsetThunk = rootClosure.uses.singleElement?.instruction.asSubsetThunk
-  let optionalWrapper = rootClosure.uses.singleElement?.instruction.asOptionalWrapper
-  assert(subsetThunk == nil || optionalWrapper == nil)
-  let closure = subsetThunk ?? (optionalWrapper ?? rootClosure)
+  var adapters = [SingleValueInstruction]()
+  var currentClosure = rootClosure
+  while let user = currentClosure.uses.ignoreDebugUses.singleUse?.instruction {
+    if let conversion = user as? ConvertFunctionInst {
+      // Scoped escaping and discarding conversions have separate lifetime rules.
+      guard conversion.conversionKind == .ordinary else { return [] }
+      currentClosure = conversion
+    } else if let pai = user as? PartialApplyInst {
+      // An ordinary closure remains a root even when its only capture is a closure.
+      guard pai.callee is FunctionRefInst else { return nil }
+      guard pai.isPartialApplyOfThunk else { break }
+      guard pai.asSupportedClosure != nil else { return [] }
+      currentClosure = pai
+    } else {
+      break
+    }
+    adapters.append(currentClosure)
+  }
 
-  for use in closure.uses {
+  // A nonthrowing outer thunk can adapt a root closure with throws(Never).
+  guard FunctionConvention(for: currentClosure.type.rawType.canonical, in: vjp).errorResult == nil
+  else { return [] }
+
+  let optionalWrapper = currentClosure.uses.ignoreDebugUses.singleUse?.instruction.asOptionalWrapper
+  let closure = optionalWrapper ?? currentClosure
+
+  for use in closure.uses.ignoreDebugUses {
     guard let ti = use.instruction as? TupleInst else {
       log("findBTEUses: unexpected use of closure, aborting: \(use)")
       return []
     }
+    // The error edge stores Optional.none in the last payload field.
+    if optionalWrapper != nil && use != ti.operands.last { return [] }
     var closureInBTEForPayloadArr = [ClosureInBTE]()
     for tiUse in ti.uses {
       guard let ei = tiUse.instruction as? EnumInst else {
@@ -1692,9 +1728,10 @@ private func findBTEUses(for rootClosure: SingleValueInstruction) -> [ClosureInB
       let enumCase = ei.type.getEnumCases(in: vjp)![ei.caseIndex]!
       let closureInBTE = ClosureInBTE(
         closure: rootClosure,
-        subsetThunk: subsetThunk,
+        adapters: adapters,
         optionalWrapper: optionalWrapper,
         useInPayload: use,
+        enumType: ei.type,
         enumCase: enumCase
       )
       // Avoid duplicates in case when multiple identical enum instructions accept `ti` as payload
@@ -1708,73 +1745,173 @@ private func findBTEUses(for rootClosure: SingleValueInstruction) -> [ClosureInB
   return closuresInBTE
 }
 
-private func findClosuresInBTE(paiOfPullback: PartialApplyInst) -> [ClosureInBTE] {
+private func findClosuresInBTE(paiOfPullback: PartialApplyInst, bteTypes: Set<Type>) -> [ClosureInBTE]? {
   let vjp = paiOfPullback.parentFunction
-  var subsetThunks = Set<SingleValueInstruction>()
+  var adapters = Set<SingleValueInstruction>()
   var closuresInBTE = [ClosureInBTE]()
   for inst in vjp.instructions {
     guard inst != paiOfPullback,
           let rootClosure = inst.asSupportedClosure,
-          !subsetThunks.contains(rootClosure)
+          !adapters.contains(rootClosure)
     else {
       continue
     }
 
-    let currentClosuresInBTE = findBTEUses(for: rootClosure)
+    guard let currentClosuresInBTE = findBTEUses(for: rootClosure) else { return nil }
+    adapters.formUnion(currentClosuresInBTE.flatMap(\.adapters))
+    // The closure keeps its captures while any payload use survives.
+    guard currentClosuresInBTE.allSatisfy({ bteTypes.contains(remapType(type: $0.enumType, function: vjp)) })
+    else { continue }
     closuresInBTE.append(contentsOf: currentClosuresInBTE)
-    subsetThunks.formUnion(closuresInBTE.filter{ $0.subsetThunk != nil }.map{ $0.subsetThunk! })
   }
 
-  closuresInBTE.append(contentsOf:
-    findOptionalNoneMatchingOptionalSome(in: vjp, closuresInBTE: closuresInBTE))
+  guard let optionalNoneClosures = findOptionalNoneMatchingOptionalSome(
+    in: vjp, closuresInBTE: closuresInBTE, bteTypes: bteTypes) else {
+    return closuresInBTE.filter { $0.optionalWrapper == nil }
+  }
+  closuresInBTE.append(contentsOf: optionalNoneClosures)
 
   return closuresInBTE
 }
 
-private func getSpecializedBTEDict(closuresInBTE: [ClosureInBTE], paiOfPullback: PartialApplyInst, _ context: FunctionPassContext) -> [Type: Type] {
-  guard !closuresInBTE.isEmpty else {
-    return [:]
+private typealias SpecializedBTEMap = [Type: Type]
+
+private extension EnumCase {
+  func specialized(
+    of enumType: Type, using replacements: SpecializedBTEMap, in function: Function
+  ) -> EnumCase? {
+    guard let type = replacements[enumType] else { return nil }
+    let specializedType = remapType(type: type, function: function)
+    return specializedType.getEnumCases(in: function)![index]
   }
+}
 
-  let vjp = paiOfPullback.parentFunction
-  let pullback = paiOfPullback.referencedFunction!
-  let enumTypeOfEntryBBArg = pullback.entryBlock.getBranchTracingEnumArg(vjp: vjp)!.type
-
-  return autodiffSpecializeBranchTracingEnums(
-    topVJP: vjp, topBTE: enumTypeOfEntryBBArg,
-    closuresInBTE: closuresInBTE, context: context)
+// Keep different instantiations of the same generic enum case distinct.
+private struct BTECaseKey: Hashable {
+  let type: Type
+  let index: Int
 }
 
 private struct AutoDiffSpecializationInfo {
-  let paiOfPullback: PartialApplyInst
+  let vjp: Function
+  let pullback: Function
+  let bteSpecializationQueue: [Type]
   let closuresInBTE: [ClosureInBTE]
-  let specializedBTEDict: [Type: Type]
 
-  var vjp: Function { paiOfPullback.parentFunction }
-  var pullback: Function { paiOfPullback.referencedFunction! }
+  init?(vjp: Function) {
+    guard let paiOfPullback = getPartialApplyOfPullbackInExitVJPBB(vjp: vjp),
+          let pullback = paiOfPullback.referencedFunction,
+          pullback.isDefinition, pullback.hasOwnership else { return nil }
 
-  init(vjp: Function, _ context: FunctionPassContext) {
-    self.paiOfPullback = getPartialApplyOfPullbackInExitVJPBB(vjp: vjp)!
-    self.closuresInBTE = findClosuresInBTE(paiOfPullback: self.paiOfPullback)
-    self.specializedBTEDict = getSpecializedBTEDict(
-      closuresInBTE: self.closuresInBTE, paiOfPullback: self.paiOfPullback, context)
+    self.vjp = vjp
+    self.pullback = pullback
+    let bteArguments = pullback.entryBlock.arguments.filter { $0.type.isBranchTracingEnum(in: vjp) }
+    guard bteArguments.count <= 1 else { return nil }
+    if let argument = bteArguments.first {
+      let bteType = remapType(type: argument.type, function: vjp)
+      guard let queue = getBranchTracingEnumSpecializationQueue(topBTEType: bteType, in: vjp) else { return nil }
+      self.bteSpecializationQueue = queue
+    } else {
+      self.bteSpecializationQueue = []
+    }
+    let bteTypes = Set(bteSpecializationQueue)
+
+    var payloadsByCase = [BTECaseKey: Set<TupleInst>]()
+    var payloads = Set<TupleInst>()
+    for case let constructor as EnumInst in vjp.instructions {
+      guard constructor.type.isBranchTracingEnum(in: vjp) else { continue }
+      guard let payload = constructor.payload else { return nil }
+      // An empty tuple can be forwarded through a block argument after
+      // inlining. It has no fields to inspect or retype.
+      if payload.type.isVoid { continue }
+      guard let tuple = payload as? TupleInst else { return nil }
+      let enumType = remapType(type: constructor.type, function: vjp)
+      guard bteTypes.contains(enumType) else { continue }
+      payloadsByCase[BTECaseKey(type: enumType, index: constructor.caseIndex), default: []].insert(tuple)
+      payloads.insert(tuple)
+    }
+    // Changing a shared tuple retypes all of its enum consumers.
+    guard payloads.allSatisfy({ payload in
+      payload.uses.allSatisfy { use in
+        guard let enumInst = use.instruction as? EnumInst else { return false }
+        return enumInst.type.isBranchTracingEnum(in: vjp)
+          && bteTypes.contains(remapType(type: enumInst.type, function: vjp))
+      }
+    }) else { return nil }
+    guard let closuresInBTE = findClosuresInBTE(paiOfPullback: paiOfPullback, bteTypes: bteTypes) else { return nil }
+    // Defer rejecting roots so later merges still see all locally agreed fields.
+    var rejectedRoots = Set<SingleValueInstruction>()
+
+    let closuresByPayload = Dictionary(grouping: closuresInBTE, by: \.payloadTuple).mapValues { closures in
+      let payload = closures[0].payloadTuple
+      guard !payload.uses.isSingleUse else { return closures }
+      let byCase = Dictionary(grouping: closures) { info in
+        BTECaseKey(type: remapType(type: info.enumType, function: vjp), index: info.enumCase.index)
+      }
+      let incoming = payload.uses.map { use in
+        let constructor = use.instruction as! EnumInst
+        let type = remapType(type: constructor.type, function: vjp)
+        return byCase[BTECaseKey(type: type, index: constructor.caseIndex)] ?? []
+      }
+      return mergeClosureFields(incoming, rejectingRootsInto: &rejectedRoots)
+    }
+
+    for payloads in payloadsByCase.values {
+      _ = mergeClosureFields(payloads.map { closuresByPayload[$0] ?? [] }, rejectingRootsInto: &rejectedRoots)
+    }
+    self.closuresInBTE = closuresInBTE.filter { !rejectedRoots.contains($0.closure) }
+  }
+
+  func specializeEnums(_ context: FunctionPassContext) -> SpecializedBTEMap {
+    guard !closuresInBTE.isEmpty else { return [:] }
+    return autodiffSpecializeBranchTracingEnums(topVJP: vjp, bteSpecializationQueue: bteSpecializationQueue,
+                                               closuresInBTE: closuresInBTE, context: context)
+  }
+}
+
+// A field can change only if all incoming paths agree on how to reconstruct the closure.
+// A path may describe the same field more than once.
+private func mergeClosureFields(
+  _ incoming: [[ClosureInBTE]], rejectingRootsInto rejectedRoots: inout Set<SingleValueInstruction>
+) -> [ClosureInBTE] {
+  let occurrences = incoming.enumerated().flatMap { path, closures in
+    closures.map { (path: path, closureInfo: $0) }
+  }
+  let byField = Dictionary(grouping: occurrences) { $0.closureInfo.indexInPayload }
+  return byField.values.compactMap { field in
+    let first = field[0].closureInfo
+    guard Set(field.lazy.map(\.path)).count == incoming.count,
+          field.allSatisfy({ $0.closureInfo.hasSameClosureReconstruction(as: first) }) else {
+      rejectedRoots.formUnion(field.lazy.map { $0.closureInfo.closure })
+      return nil
+    }
+    return first
   }
 }
 
 let getAutoDiffSpecializationInfoTest = FunctionTest("autodiff_get_specialization_info") {
   function, arguments, context in
-  let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function, context)
+  guard let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function) else {
+    print("Unsupported branch tracing enum specialization")
+    return
+  }
   print("Run getAutoDiffSpecializationInfo for VJP \(function.name): autodiffSpecializationInfo = (")
   print("  pullback = \(autodiffSpecializationInfo.pullback.name)")
   print("  closuresInBTE = [")
   for closureInBTE in autodiffSpecializationInfo.closuresInBTE {
     print("    ClosureInBTE(")
     print("      closure: \(closureInBTE.closure)")
-    print("      subsetThunk: " + (closureInBTE.subsetThunk == nil ? "nil" : "\(closureInBTE.subsetThunk!)"))
+    print("      adapters: " + (closureInBTE.adapters.isEmpty ? "[]" : "["))
+    for adapter in closureInBTE.adapters {
+      print("        \(adapter)")
+    }
+    if !closureInBTE.adapters.isEmpty {
+      print("    ]")
+    }
     print("      optionalWrapper: " + (closureInBTE.optionalWrapper == nil ? "nil" : "\(closureInBTE.optionalWrapper!)"))
     print("      useInPayload: \(closureInBTE.useInPayload)")
     let enumCase = closureInBTE.enumCase
-    print("      enumCase: \(enumCase.enumType(in: function)).\(enumCase.name)")
+    print("      enumCase: \(remapType(type: closureInBTE.enumType, function: function)).\(enumCase.name)")
     print("    )")
   }
   print("  ]\n)\n")
@@ -1782,18 +1919,20 @@ let getAutoDiffSpecializationInfoTest = FunctionTest("autodiff_get_specializatio
 
 private func specializeBranchTracingEnumBBArgInVJP(
   arg: Argument, specializedBTEDict: [Type: Type], context: FunctionPassContext
-) -> Argument {
+) -> Argument? {
   let bb = arg.parentBlock
-  assert(specializedBTEDict[arg.type] != nil)
-  let newType = specializedBTEDict[arg.type]!
+  guard let newType = specializedBTEDict[arg.type] else { return nil }
   return bb.insertPhiArgument(
     atPosition: arg.index, type: newType, ownership: arg.ownership, context)
 }
 
 let specializeBranchTracingEnums = FunctionTest("autodiff_specialize_branch_tracing_enums") {
   function, arguments, context in
-  let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function, context)
-  let specializedBTEDict = autodiffSpecializationInfo.specializedBTEDict
+  guard let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function) else {
+    print("Unsupported branch tracing enum specialization")
+    return
+  }
+  let specializedBTEDict = autodiffSpecializationInfo.specializeEnums(context)
   print("Specialized branch tracing enum dict for VJP \(function.name) contains \(specializedBTEDict.count) elements:")
 
   var keys = [Type](specializedBTEDict.keys)
@@ -1803,23 +1942,32 @@ let specializeBranchTracingEnums = FunctionTest("autodiff_specialize_branch_trac
 
   for (idx, key) in keys.enumerated() {
     print("non-specialized BTE \(idx): \(key.nominal!.description)")
-    print("specialized BTE \(idx): \(specializedBTEDict[key]!.nominal!.description)")
+    let type = specializedBTEDict[key]!
+    print("specialized BTE \(idx): enum \(type.nominal!.name) {")
+    // Printing the synthesized enum declaration would print each case twice.
+    for enumCase in type.getEnumCases(in: function)! {
+      print("  \(enumCase.enumElementDecl)")
+    }
+    print("}")
   }
   print("")
 }
 
 let specializeBTEArgInVjpBB = FunctionTest("autodiff_specialize_bte_arg_in_vjp_bb") {
   function, arguments, context in
-  let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function, context)
-  let specializedBTEDict = autodiffSpecializationInfo.specializedBTEDict
+  guard let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function) else {
+    print("Unsupported branch tracing enum specialization")
+    return
+  }
+  let specializedBTEDict = autodiffSpecializationInfo.specializeEnums(context)
 
   print("Specialized BTE arguments of basic blocks in VJP \(function.name):")
   for bb in function.blocks {
     guard let arg = bb.getBranchTracingEnumArg(vjp: function) else {
       continue
     }
-    let newArg = specializeBranchTracingEnumBBArgInVJP(
-      arg: arg, specializedBTEDict: specializedBTEDict, context: context)
+    guard let newArg = specializeBranchTracingEnumBBArgInVJP(
+      arg: arg, specializedBTEDict: specializedBTEDict, context: context) else { continue }
     print("\(newArg)")
     bb.eraseArgument(at: newArg.index, context)
   }
@@ -1840,31 +1988,35 @@ private func specializePayloadTupleBBArgInPullback(
 
 let specializePayloadArgInPullbackBB = FunctionTest("autodiff_specialize_payload_arg_in_pb_bb") {
   function, arguments, context in
-  let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function, context)
-  let specializedBTEDict = autodiffSpecializationInfo.specializedBTEDict
+  guard let autodiffSpecializationInfo = AutoDiffSpecializationInfo(vjp: function) else {
+    print("Unsupported branch tracing enum specialization")
+    return
+  }
+  let specializedBTEDict = autodiffSpecializationInfo.specializeEnums(context)
 
   let pullback = autodiffSpecializationInfo.pullback
   print("Specialized BTE payload arguments of basic blocks in pullback \(pullback.name):")
   for bb in pullback.blocks {
     guard
-      let (arg, enumCase, throwingSuccessor) = getBTEPayloadArgOfPbBBInfo(bb, vjp: function)
+      let (arg, enumType, enumCase, throwingSuccessor) = getBTEPayloadArgOfPbBBInfo(bb, vjp: function),
+      let specializedCase = enumCase.specialized(of: enumType, using: specializedBTEDict, in: function)
     else {
       continue
     }
 
-    let enumType = specializedBTEDict[enumCase.enumType(in: function)]!
     let newArg = specializePayloadTupleBBArgInPullback(
       arg: arg,
-      enumCase: enumType.getEnumCases(in: function)![enumCase.index]!,
+      enumCase: specializedCase,
       context: context)
     print("\(newArg)")
     bb.eraseArgument(at: newArg.index, context)
 
-    if let successor = throwingSuccessor {
-      let newArg = specializeOptionalBBArgInPullback(
-        bb: successor,
-        newOptionalType: enumType.getEnumCases(in: pullback)![enumCase.index]!.payload!.tupleElements.last!,
-        context: context)
+    if let successor = throwingSuccessor,
+       let pullbackCase = enumCase.specialized(of: enumType, using: specializedBTEDict, in: pullback),
+       let newArg = specializeOptionalBBArgInPullback(
+         bb: successor,
+         newOptionalType: pullbackCase.payload!.tupleElements.last!,
+         context: context) {
       print("\(newArg)")
       successor.eraseArgument(at: newArg.index, context)
     }
@@ -1876,11 +2028,10 @@ private func specializeOptionalBBArgInPullback(
   bb: BasicBlock,
   newOptionalType: Type,
   context: FunctionPassContext
-) -> Argument {
-  let arg = bb.arguments.singleElement!
+) -> Argument? {
+  guard newOptionalType.isOptional, let arg = bb.arguments.singleElement else { return nil }
 
-  let underlyingType = newOptionalType.rawType.optionalObjectType.loweredTypeWithAbstractionPattern(
-    in: bb.parentFunction)
+  let underlyingType = newOptionalType.getEnumCases(in: bb.parentFunction)![Builder.optionalSomeCaseIndex]!.payload!
 
   return bb.insertPhiArgument(
     atPosition: arg.index, type: underlyingType, ownership: arg.ownership, context)
