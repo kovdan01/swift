@@ -3765,6 +3765,11 @@ BridgedDeclObj BridgedContext::getCurrentModuleContext() const {
   return {context->getModule()->getSwiftModule()};
 }
 
+BridgedNullableSourceFile
+BridgedContext::getParentSourceFileOfAssociatedContext() const {
+  return context->getModule()->getAssociatedContext()->getParentSourceFile();
+}
+
 OptionalBridgedFunction BridgedContext::lookupFunction(BridgedStringRef name) const {
   return {context->getModule()->lookUpFunction(name.unbridged())};
 }

@@ -40,6 +40,11 @@ extension Context {
     _bridged.getCurrentModuleContext().getAs(ModuleDecl.self)
   }
 
+  /// The parent source file of the SIL module's associated declaration context.
+  public var parentSourceFileOfAssociatedContext: SourceFile? {
+    SourceFile(bridged: _bridged.getParentSourceFileOfAssociatedContext())
+  }
+
   public var moduleIsSerialized: Bool { _bridged.moduleIsSerialized() }
 
   /// True if -enable-sil-opaque-values was passed. Address-only types are

@@ -15,6 +15,8 @@
 #include "../../IRGen/IRGenModule.h"
 #include "swift/AST/ConformanceLookup.h"
 #include "swift/AST/SemanticAttrs.h"
+#include "swift/AST/SourceFile.h"
+#include "swift/AST/SynthesizedFileUnit.h"
 #include "swift/Basic/CodeGenerationModel.h"
 #include "swift/Demangling/ManglingMacros.h"
 #include "swift/SIL/DynamicCasts.h"
@@ -564,6 +566,21 @@ void BridgedPassContext::fixStackNesting(BridgedFunction function) const {
 
 bool BridgedPassContext::enableMandatoryVerification(BridgedFunction function) const {
   return SILPassManager::isMandatoryVerificationEnabled(function.getFunction());
+}
+
+OptionalBridgedDeclObj
+BridgedPassContext::lookupUniqueModuleValue(BridgedStringRef name) const {
+  auto *module = invocation->getPassManager()->getModule()->getSwiftModule();
+  SmallVector<ValueDecl *, 1> results;
+  module->lookupValue(module->getASTContext().getIdentifier(name.unbridged()),
+                      NLKind::QualifiedLookup, results);
+  assert(results.size() <= 1 && "expected an unambiguous module declaration");
+  return {results.empty() ? nullptr : results.front()};
+}
+
+BridgedDeclContext BridgedPassContext::getOrCreateSynthesizedFileContext(
+    BridgedSourceFile sourceFile) {
+  return &sourceFile.unbridged()->getOrCreateSynthesizedFile();
 }
 
 bool BridgedPassContext::enableSimplificationFor(BridgedInstruction inst) const {
