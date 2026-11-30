@@ -285,6 +285,9 @@ struct BridgedPassContext {
       BridgedFunction applySiteCallee) const;
   BridgedOwnedString mangleWithChangedRepresentation(BridgedFunction applySiteCallee) const;
 
+  BridgedOwnedString mangleWithAutoDiffBranchTracingEnum(
+      BridgedType enumType, SwiftInt argIdx, BridgedFunction vjp,
+      BridgedFunction pullback) const;
   BridgedOwnedString mangleAutoDiffBranchTracingEnum(
       BridgedStringRef prefix, BridgedASTType schema, BridgedFunction vjp,
       BridgedSourceFile sourceFile) const;

@@ -27,13 +27,12 @@ func with_control_flow(_ x: Float) -> Float {
   }
 }
 
-@inline(never)
 @_silgen_name("caller_of_with_control_flow")
 func caller_of_with_control_flow(x: Float) -> Float {
     gradient(at: x, of: with_control_flow)
 }
 // CHECK-LABEL: decision {{.*}} $s17pullback_inlining17with_control_flowyS2fFTJpSpSr
-// CHECK-NEXT: "pullback of pullback_inlining.with_control_flow(_:)" inlined into "caller_of_with_control_flow"
+// CHECK-NEXT: "specialized pullback of pullback_inlining.with_control_flow(_:)" inlined into "caller_of_with_control_flow"
 
 // ====================================================================== //
 // Pullbacks with complex control-flow are inlined into non-VJP callers
@@ -72,7 +71,6 @@ func square(x: Float) -> Float {
     return x * x
 }
 
-@inline(never)
 @_silgen_name("caller_of_more_complex_pb_with_control_flow")
 func caller_of_more_complex_pb_with_control_flow() -> Float {
     // Need to pass a constant argument to `gradient` so that the call

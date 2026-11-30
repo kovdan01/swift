@@ -1,14 +1,13 @@
 /// Multi basic block VJP, pullback accepting branch tracing enum argument.
 
-// RUN: %target-sil-opt -sil-print-types -test-runner %s -o /dev/null 2>&1 | %FileCheck %s --check-prefixes=TRUNNER
-// RUN: %target-sil-opt -sil-print-types -autodiff-closure-specialization -sil-combine %s -o - | %FileCheck %s --check-prefixes=COMBINE,CHECK
+// RUN: %target-sil-opt -enable-sil-verify-all -sil-print-types -test-runner %s -o /dev/null 2>&1 | %FileCheck %s --check-prefixes=TRUNNER
+// RUN: %target-sil-opt -enable-sil-verify-all -sil-print-types -autodiff-closure-specialization -sil-combine %s -o - | %FileCheck %s --check-prefixes=COMBINE,CHECK
 
 
 sil_stage canonical
 
 import Builtin
 import Swift
-import SwiftShims
 
 import _Differentiation
 
@@ -67,10 +66,13 @@ bb0(%0 : $Optional<Float>):
   // TRUNNER-LABEL: Specialized BTE payload arguments of basic blocks in pullback $s4test5mul42yS2fSgFTJpSpSr:
   // TRUNNER-EMPTY:
 
-  // CHECK:         sil private [signature_optimized_thunk] [heuristic_always_inline] [ossa] @$s4test5mul42yS2fSgFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktj1_k5FZSf_K6SfcfU_S2fTf1nnE_n : $@convention(thin) (Float, _AD__$s4test5mul42yS2fSgF_bb2__Pred__src_0_wrt_0, Float, Float) -> Optional<Float>.TangentVector {
+  // CHECK:           {{^}}// specialized pullback of mul42(_:)
+  // CHECK-LABEL:     {{^}}sil private [signature_optimized_thunk] [heuristic_always_inline] [ossa] @$s4test5mul42yS2fSgFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktj1_k5FZSf_K6SfcfU_S2fTf1nnE_n : $@convention(thin) (Float, _AD__$s4test5mul42yS2fSgF_bb2__Pred__src_0_wrt_0, Float, Float) -> Optional<Float>.TangentVector {
   // CHECK:         bb0(%0 : $Float, %1 : $_AD__$s4test5mul42yS2fSgF_bb2__Pred__src_0_wrt_0, %2 : $Float, %3 : $Float):
-  // CHECK:           %[[#A6:]] = function_ref @$sS3fIegydd_TJSpSSUpSrUSUP : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
-  // CHECK:           %[[#A4:]] = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  // CHECK:             // function_ref autodiff subset parameters thunk for pullback from @escaping @callee_guaranteed (@unowned Float) -> (@unowned Float, @unowned Float)
+  // CHECK-NEXT:        %[[#A6:]] = function_ref @$sS3fIegydd_TJSpSSUpSrUSUP : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
+  // CHECK:             // function_ref closure #1 in static Float._vjpMultiply(lhs:rhs:)
+  // CHECK-NEXT:        %[[#A4:]] = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
   // CHECK:           %[[#A5:]] = partial_apply [callee_guaranteed] %[[#A4]](%2, %3) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
   // COMBINE-NOT:     = partial_apply
   // COMBINE:         %[[#A8:]] = apply %[[#A6]](%0, %[[#A5]]) : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
@@ -78,12 +80,14 @@ bb0(%0 : $Optional<Float>):
   // CHECK:           %[[#A11:]] = struct $Optional<Float>.TangentVector (%[[#A10]] : $Optional<Float>)
   // CHECK:           return %[[#A11]] : $Optional<Float>.TangentVector
 
-  // CHECK:         sil hidden [ossa] @$s4test5mul42yS2fSgFTJrSpSr : $@convention(thin) (Optional<Float>) -> (Float, @owned @callee_guaranteed (Float) -> Optional<Float>.TangentVector) {
+  // CHECK:           {{^}}// reverse-mode derivative of mul42(_:)
+  // CHECK-LABEL:     {{^}}sil hidden [ossa] @$s4test5mul42yS2fSgFTJrSpSr : $@convention(thin) (Optional<Float>) -> (Float, @owned @callee_guaranteed (Float) -> Optional<Float>.TangentVector) {
   // CHECK:         bb1(%2 : $Float):
   // CHECK:         %[[#B4:]] = struct $Float (%[[#]] : $Builtin.FPIEEE32)
   // COMBINE-NOT:   = partial_apply
   // COMBINE-NOT:   = function_ref
-  // CHECK:         %[[#B15:]] = function_ref @$s4test5mul42yS2fSgFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktj1_k5FZSf_K6SfcfU_S2fTf1nnE_n : $@convention(thin) (Float, _AD__$s4test5mul42yS2fSgF_bb2__Pred__src_0_wrt_0, Float, Float) -> Optional<Float>.TangentVector
+  // CHECK:             // function_ref specialized pullback of mul42(_:)
+  // CHECK-NEXT:        %[[#B15:]] = function_ref @$s4test5mul42yS2fSgFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktj1_k5FZSf_K6SfcfU_S2fTf1nnE_n : $@convention(thin) (Float, _AD__$s4test5mul42yS2fSgF_bb2__Pred__src_0_wrt_0, Float, Float) -> Optional<Float>.TangentVector
   // CHECK:         %[[#B16:]] = partial_apply [callee_guaranteed] %[[#B15]](%[[#]], %2, %[[#B4]]) : $@convention(thin) (Float, _AD__$s4test5mul42yS2fSgF_bb2__Pred__src_0_wrt_0, Float, Float) -> Optional<Float>.TangentVector
   // CHECK:         %[[#B18:]] = tuple (%[[#]] : $Float, %[[#B16]] : $@callee_guaranteed (Float) -> Optional<Float>.TangentVector)
   // CHECK:         return %[[#B18]]
@@ -388,21 +392,27 @@ bb0(%0 : $Class):
   // TRUNNER-NEXT:  %[[#]] = argument of bb2 : $(predecessor: _AD__$s4test5ClassV6methodSfyF_bb1__Pred__src_0_wrt_0_spec_bb0_0_1_2141104eeda01f0bc4809ce61f748c56, (Float, Float))
   // TRUNNER-EMPTY:
 
-  // CHECK:         sil private [ossa] @$s4test5ClassV6methodSfyFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktk1_l5FZSf_L6SfcfU_S2fAES2fTf1nnEE_n : $@convention(thin) (Float, @owned _AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, Float, Float, Float, Float) -> Class.TangentVector {
+  // CHECK:           {{^}}// specialized pullback of Class.method()
+  // CHECK-LABEL:     {{^}}sil private [ossa] @$s4test5ClassV6methodSfyFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktk1_l5FZSf_L6SfcfU_S2fAES2fTf1nnEE_n : $@convention(thin) (Float, @owned _AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, Float, Float, Float, Float) -> Class.TangentVector {
   // CHECK:         bb0(%0 : $Float, %1 : @owned $_AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, %2 : $Float, %3 : $Float, %4 : $Float, %5 : $Float):
-  // CHECK:           %[[#D8:]] = function_ref @$sS3fIegydd_TJSpSSUpSrUSUP : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
-  // CHECK:           %[[#D6:]] = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  // CHECK:             // function_ref autodiff subset parameters thunk for pullback from @escaping @callee_guaranteed (@unowned Float) -> (@unowned Float, @unowned Float)
+  // CHECK-NEXT:        %[[#D8:]] = function_ref @$sS3fIegydd_TJSpSSUpSrUSUP : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
+  // CHECK:             // function_ref closure #1 in static Float._vjpMultiply(lhs:rhs:)
+  // CHECK-NEXT:        %[[#D6:]] = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
   // CHECK:           %[[#D7:]] = partial_apply [callee_guaranteed] %[[#D6]](%2, %3) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
   // COMBINE-NOT:     = partial_apply
   // COMBINE:         %[[#D13:]] = apply %[[#D6]](%0, %4, %5) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
   // CHECK:           %[[#D15:]] = tuple_extract %[[#D13]] : $(Float, Float), 0
   // COMBINE:         %[[#]] = apply %[[#D8]](%[[#D15]], %[[#D7]]) : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
 
-  // CHECK:         sil hidden [ossa] @$s4test5ClassV6methodSfyFTJrSpSr : $@convention(method) (Class) -> (Float, @owned @callee_guaranteed (Float) -> Class.TangentVector) {
+  // CHECK:           {{^}}// reverse-mode derivative of Class.method()
+  // CHECK-LABEL:     {{^}}sil hidden [ossa] @$s4test5ClassV6methodSfyFTJrSpSr : $@convention(method) (Class) -> (Float, @owned @callee_guaranteed (Float) -> Class.TangentVector) {
   // CHECK:         bb0(%0 : $Class):
   // CHECK:           %[[#E2:]] = struct $Float
-  // CHECK:           %[[#E7:]] = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
-  // CHECK:           %[[#E9:]] = function_ref @$sS3fIegydd_TJSpSSUpSrUSUP : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
+  // CHECK:             // function_ref closure #1 in static Float._vjpMultiply(lhs:rhs:)
+  // CHECK-NEXT:        %[[#E7:]] = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  // CHECK:             // function_ref autodiff subset parameters thunk for pullback from @escaping @callee_guaranteed (@unowned Float) -> (@unowned Float, @unowned Float)
+  // CHECK-NEXT:        %[[#E9:]] = function_ref @$sS3fIegydd_TJSpSSUpSrUSUP : $@convention(thin) (Float, @guaranteed @callee_guaranteed (Float) -> (Float, Float)) -> Float
   // CHECK:         bb1(%[[#]] : $Float):
   // CHECK:         bb2:
   // CHECK:         bb3(%[[#E33:]] : @owned $_AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, %[[#E34:]] : $Float):
@@ -412,7 +422,8 @@ bb0(%0 : $Class):
   // COMBINE-NOT:     = partial_apply
   // COMBINE-NOT:     = function_ref @$s4test5ClassV6methodSfyFTJpSpSr
 
-  // CHECK:           %[[#E44:]] = function_ref @$s4test5ClassV6methodSfyFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktk1_l5FZSf_L6SfcfU_S2fAES2fTf1nnEE_n : $@convention(thin) (Float, @owned _AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, Float, Float, Float, Float) -> Class.TangentVector
+  // CHECK:             // function_ref specialized pullback of Class.method()
+  // CHECK-NEXT:        %[[#E44:]] = function_ref @$s4test5ClassV6methodSfyFTJpSpSr073$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktk1_l5FZSf_L6SfcfU_S2fAES2fTf1nnEE_n : $@convention(thin) (Float, @owned _AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, Float, Float, Float, Float) -> Class.TangentVector
   // CHECK:           %[[#E45:]] = partial_apply [callee_guaranteed] %[[#E44]](%[[#E33]], %[[#E34]], %[[#E2]], %[[#E34]], %[[#E37]]) : $@convention(thin) (Float, @owned _AD__$s4test5ClassV6methodSfyF_bb3__Pred__src_0_wrt_0, Float, Float, Float, Float) -> Class.TangentVector
   // CHECK:           %[[#E48:]] = tuple (%[[#]] : $Float, %[[#E45]] : $@callee_guaranteed (Float) -> Class.TangentVector)
   // CHECK:           return %[[#E48]]
@@ -720,11 +731,14 @@ bb0(%0 : $Float):
   // TRUNNER-NEXT:  %[[#]] = argument of bb2 : $(predecessor: _AD__$s4test14cond_tuple_varyS2fF_bb1__Pred__src_0_wrt_0_spec_bb0_0_1_967fdc8119d8bb4804d7b43ff7b42cb6, (), ())
   // TRUNNER-EMPTY:
 
-  // CHECK:         sil private [ossa] @$s4test14cond_tuple_varyS2fFTJpSpSr067$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktl1_m5FZSf_M6SfcfU_0ef1_g4E12_i16Subtract3lhs3rhsk1_l1_mnl1_mo1_mP2U_ACTf1nnccc_n : $@convention(thin) (Float, @owned _AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0) -> Float {
+  // CHECK:           {{^}}// specialized pullback of cond_tuple_var(_:)
+  // CHECK-LABEL:     {{^}}sil private [ossa] @$s4test14cond_tuple_varyS2fFTJpSpSr067$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktl1_m5FZSf_M6SfcfU_0ef1_g4E12_i16Subtract3lhs3rhsk1_l1_mnl1_mo1_mP2U_ACTf1nnccc_n : $@convention(thin) (Float, @owned _AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0) -> Float {
   // CHECK:         bb0(%0 : $Float, %1 : @owned $_AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0):
-  // CHECK:           %[[#F2:]] = function_ref @$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
+  // CHECK:             // function_ref closure #1 in static Float._vjpAdd(lhs:rhs:)
+  // CHECK-NEXT:        %[[#F2:]] = function_ref @$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
   // COMBINE-NOT:     = thin_to_thick_function
-  // CHECK:           %[[#F4:]] = function_ref @$sSf16_DifferentiationE12_vjpSubtract3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
+  // CHECK:             // function_ref closure #1 in static Float._vjpSubtract(lhs:rhs:)
+  // CHECK-NEXT:        %[[#F4:]] = function_ref @$sSf16_DifferentiationE12_vjpSubtract3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
   // COMBINE-NOT:     = thin_to_thick_function
   // CHECK:           %[[#F8:]] = float_literal $Builtin.FPIEEE32, 0x0 // 0
   // COMBINE:         %[[#F9:]] = apply %[[#F2]](%0) : $@convention(thin) (Float) -> (Float, Float)
@@ -736,10 +750,13 @@ bb0(%0 : $Float):
   // CHECK:         {{^}}bb2{{.*}}:
   // CHECK:         {{^}}bb3{{.*}}:
 
-  // CHECK:         sil hidden [ossa] @$s4test14cond_tuple_varyS2fFTJrSpSr : $@convention(thin) (Float) -> (Float, @owned @callee_guaranteed (Float) -> Float) {
+  // CHECK:           {{^}}// reverse-mode derivative of cond_tuple_var(_:)
+  // CHECK-LABEL:     {{^}}sil hidden [ossa] @$s4test14cond_tuple_varyS2fFTJrSpSr : $@convention(thin) (Float) -> (Float, @owned @callee_guaranteed (Float) -> Float) {
   // CHECK:         bb0(%0 : $Float):
-  // CHECK:           %[[#G7:]] = function_ref @$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
-  // CHECK:           %[[#G11:]] = function_ref @$sSf16_DifferentiationE12_vjpSubtract3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
+  // CHECK:             // function_ref closure #1 in static Float._vjpAdd(lhs:rhs:)
+  // CHECK-NEXT:        %[[#G7:]] = function_ref @$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
+  // CHECK:             // function_ref closure #1 in static Float._vjpSubtract(lhs:rhs:)
+  // CHECK-NEXT:        %[[#G11:]] = function_ref @$sSf16_DifferentiationE12_vjpSubtract3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
   // CHECK:         bb1:
   // CHECK:         bb2:
   // CHECK:         bb3(%[[#G31:]] : @owned $_AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0, %[[#]] : $Builtin.FPIEEE32, %[[#]] : $Builtin.FPIEEE32):
@@ -748,7 +765,8 @@ bb0(%0 : $Float):
   // COMBINE-NOT:     = function_ref @$s4test14cond_tuple_varyS2fFTJpSpSr
 
 
-  // CHECK:           %[[#G41:]] = function_ref @$s4test14cond_tuple_varyS2fFTJpSpSr067$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktl1_m5FZSf_M6SfcfU_0ef1_g4E12_i16Subtract3lhs3rhsk1_l1_mnl1_mo1_mP2U_ACTf1nnccc_n : $@convention(thin) (Float, @owned _AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0) -> Float
+  // CHECK:             // function_ref specialized pullback of cond_tuple_var(_:)
+  // CHECK-NEXT:        %[[#G41:]] = function_ref @$s4test14cond_tuple_varyS2fFTJpSpSr067$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktl1_m5FZSf_M6SfcfU_0ef1_g4E12_i16Subtract3lhs3rhsk1_l1_mnl1_mo1_mP2U_ACTf1nnccc_n : $@convention(thin) (Float, @owned _AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0) -> Float
   // CHECK:           %[[#G42:]] = partial_apply [callee_guaranteed] %[[#G41]](%[[#G31]]) : $@convention(thin) (Float, @owned _AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0) -> Float
   // CHECK:           %[[#G46:]] = tuple (%[[#]] : $Float, %[[#G42]] : $@callee_guaranteed (Float) -> Float)
   // CHECK:           return %[[#G46]]
@@ -806,7 +824,6 @@ bb3(%44 : @owned $_AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0, %45 
   return %55
 } // end sil function '$s4test14cond_tuple_varyS2fFTJrSpSr'
 
-
 ///////////////////
 /// Test case 4 ///
 ///////////////////
@@ -830,12 +847,6 @@ bb3(%44 : @owned $_AD__$s4test14cond_tuple_varyS2fF_bb3__Pred__src_0_wrt_0, %45 
 ///   }
 /// }
 
-enum _AD__$s5throw8throwing5inputS2f_tKF_bb0__Pred__src_0_wrt_0 {
-}
-
-enum _AD__$s5throw8catching5inputS2f_tF_bb0__Pred__src_0_wrt_0 {
-}
-
 enum _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0 {
   case bb0(())
 }
@@ -848,6 +859,8 @@ enum _AD__$s5throw8catching5inputS2f_tF_bb3__Pred__src_0_wrt_0 {
   case bb0(())
 }
 
+// The compiler generates one-element labeled tuples here. Add () as a second
+// field so the SIL parser accepts their declarations.
 enum _AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0 {
   case bb5((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb5__Pred__src_0_wrt_0, ()))
   case bb3((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb3__Pred__src_0_wrt_0, ()))
@@ -869,6 +882,8 @@ bb0(%0 : $Float):
 sil hidden [ossa] @$s5throw8catching5inputS2f_tFTJrSpSr : $@convention(thin) (Float) -> (Float, @owned @callee_guaranteed (Float) -> Float) {
 [global: ]
 bb0(%0 : $Float):
+  // Inlining throwing(input:) removed the error constructor from the VJP.
+  // Both incoming paths to the pullback's optional switch still need the same layout.
   specify_test "autodiff_get_specialization_info"
   // TRUNNER-LABEL: Run getAutoDiffSpecializationInfo for VJP $s5throw8catching5inputS2f_tFTJrSpSr: autodiffSpecializationInfo = (
   // TRUNNER-NEXT:    pullback = $s5throw8catching5inputS2f_tFTJpSpSr
@@ -882,42 +897,34 @@ bb0(%0 : $Float):
   // TRUNNER-NEXT:      ){{$}}
   // TRUNNER-NEXT:    ]{{$}}
 
-  //=========== Test specialized branch tracing enums ===========//
   specify_test "autodiff_specialize_branch_tracing_enums"
-  // TRUNNER-LABEL: Specialized branch tracing enum dict for VJP $s5throw8catching5inputS2f_tFTJrSpSr contains 2 elements:
-  // TRUNNER-NEXT:  non-specialized BTE 0: enum _AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0 {
-  // TRUNNER-NEXT:    case bb1((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0, Optional<(Float) -> Float>))
-  // TRUNNER-NEXT:  }
-  // TRUNNER-NEXT:  specialized BTE 0: enum _AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0_spec_bb1_1_ea09aa6f6026b6f94a4317cd1411d694 {
-  // TRUNNER-NEXT:    case bb1((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0, ()?))
-  // TRUNNER-NEXT:  }
-  // TRUNNER-NEXT:  non-specialized BTE 1: enum _AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0 {
-  // TRUNNER-NEXT:    case bb5((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb5__Pred__src_0_wrt_0, ()))
-  // TRUNNER-NEXT:    case bb3((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb3__Pred__src_0_wrt_0, ()))
-  // TRUNNER-NEXT:    case bb2((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0, ()))
-  // TRUNNER-NEXT:  }
-  // TRUNNER-NEXT:  specialized BTE 1: enum _AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_[[TOP_DIGEST:[0-9a-f]+]] {
-  // TRUNNER-NEXT:    case bb5((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb5__Pred__src_0_wrt_0, ()))
-  // TRUNNER-NEXT:    case bb3((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb3__Pred__src_0_wrt_0, ()))
-  // TRUNNER-NEXT:    case bb2((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0_spec_bb1_1_ea09aa6f6026b6f94a4317cd1411d694, ()))
-  // TRUNNER-NEXT:  }
-  // TRUNNER-EMPTY:
+  // TRUNNER-LABEL: Specialized branch tracing enum dict for VJP $s5throw8catching5inputS2f_tFTJrSpSr contains 3 elements:
+  // TRUNNER:      specialized BTE 0: enum _AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0_spec_bb1_1_ea09aa6f6026b6f94a4317cd1411d694 {
+  // TRUNNER-NEXT:   case bb1((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0, ()?))
+  // TRUNNER:      specialized BTE 1: enum _AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_42a97111fd05f61bd13dd886551d097d {
+  // TRUNNER:      specialized BTE 2: enum _AD__$s5throw8catching5inputS2f_tF_bb5__Pred__src_0_wrt_0_spec_bb1_1_7e61a1749973d7661cd22fa98443dfed {
+  // TRUNNER-NEXT:   case bb1((predecessor: _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0, ()?))
 
-  //=========== Test specialized branch tracing enum args in VJP ===========//
   specify_test "autodiff_specialize_bte_arg_in_vjp_bb"
   // TRUNNER-LABEL: Specialized BTE arguments of basic blocks in VJP $s5throw8catching5inputS2f_tFTJrSpSr:
-  // TRUNNER-NEXT:  %[[#]] = argument of bb3 : $_AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_[[TOP_DIGEST]]
-  // TRUNNER-EMPTY:
+  // TRUNNER-NEXT:  %[[#]] = argument of bb3 : $_AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_42a97111fd05f61bd13dd886551d097d
 
-  //=========== Test specialized branch tracing enum payload args in pullback ===========//
   specify_test "autodiff_specialize_payload_arg_in_pb_bb"
   // TRUNNER-LABEL: Specialized BTE payload arguments of basic blocks in pullback $s5throw8catching5inputS2f_tFTJpSpSr:
-  // TRUNNER-NEXT:  %[[#]] = argument of bb1 : $(predecessor: _AD__$s5throw8catching5inputS2f_tF_bb5__Pred__src_0_wrt_0, ())
-  // TRUNNER-NEXT:  %[[#]] = argument of bb2 : $(predecessor: _AD__$s5throw8catching5inputS2f_tF_bb3__Pred__src_0_wrt_0, ())
-  // TRUNNER-NEXT:  %[[#]] = argument of bb3 : $(predecessor: _AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0_spec_bb1_1_ea09aa6f6026b6f94a4317cd1411d694, ())
-  // TRUNNER-NEXT:  %[[#]] = argument of bb4 : $(predecessor: _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0, Optional<()>)
+  // TRUNNER:       %[[#]] = argument of bb4 : $(predecessor: _AD__$s5throw8catching5inputS2f_tF_bb1__Pred__src_0_wrt_0, Optional<()>)
   // TRUNNER-NEXT:  %[[#]] = argument of bb5 : $()
-  // TRUNNER-EMPTY:
+
+  // CHECK:           {{^}}// reverse-mode derivative of catching(input:)
+  // CHECK-LABEL:     {{^}}sil hidden [ossa] @$s5throw8catching5inputS2f_tFTJrSpSr :
+  // CHECK:             %[[#PRESENT:]] = enum $Optional<()>, #Optional.some!enumelt, %[[#]] : $()
+  // CHECK-NEXT:        %[[#PAYLOAD:]] = tuple $(predecessor: {{.*}}, Optional<()>) (%[[#]], %[[#PRESENT]])
+  // CHECK-NEXT:        enum {{.*}}_AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0_spec_bb1_1_ea09aa6f6026b6f94a4317cd1411d694.bb1!enumelt, %[[#PAYLOAD]] :
+  // CHECK:           bb{{[0-9]+}}(%[[#PRIMAL:]] : $Float, %[[#TAPE:]] : $_AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_42a97111fd05f61bd13dd886551d097d):
+  // CHECK:             // function_ref specialized pullback of catching(input:)
+  // CHECK-NEXT:        %[[#CATCH_PB:]] = function_ref @$s5throw8catching5inputS2f_tFTJpSpSr00156_36$s5throw8catching5inputS2f_tFTJrSpSr$s4main95_AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_42a97111fd05f61bd13dd886551d097dOD_rHAFGdpEefeTf1nb_n :
+  // CHECK-NEXT:        %[[#BOUND:]] = partial_apply [callee_guaranteed] %[[#CATCH_PB]](%[[#TAPE]])
+  // CHECK-NEXT:        %[[#RESULT:]] = tuple (%[[#PRIMAL]] : $Float, %[[#BOUND]] : $@callee_guaranteed (Float) -> Float)
+  // CHECK-NEXT:        return %[[#RESULT]]
 
   %2 = struct_extract %0, #Float._value
   %3 = float_literal $Builtin.FPIEEE32, 0x3F800000 // 1
@@ -952,6 +959,25 @@ bb3(%24 : $Float, %25 : @owned $_AD__$s5throw8catching5inputS2f_tF_bb4__Pred__sr
   %28 = tuple (%24, %27)
   return %28
 } // end sil function '$s5throw8catching5inputS2f_tFTJrSpSr'
+
+// CHECK:           {{^}}// specialized pullback of catching(input:)
+// CHECK-LABEL:     {{^}}sil private [ossa] @$s5throw8catching5inputS2f_tFTJpSpSr00156_36$s5throw8catching5inputS2f_tFTJrSpSr$s4main95_AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_42a97111fd05f61bd13dd886551d097dOD_rHAFGdpEefeTf1nb_n :
+// CHECK:           bb0(%[[#SEED:]] : $Float,
+// CHECK:             %[[#ZERO_BITS:]] = float_literal $Builtin.FPIEEE32, 0x0{{ }}
+// CHECK-NEXT:        %[[#ZERO:]] = struct $Float (%[[#ZERO_BITS]] : $Builtin.FPIEEE32)
+// CHECK:             %[[#ERROR_PAYLOAD:]] = unchecked_enum_data {{.*}}_AD__$s5throw8catching5inputS2f_tF_bb5__Pred__src_0_wrt_0_spec_bb1_1_7e61a1749973d7661cd22fa98443dfed.bb1!enumelt
+// CHECK-NEXT:        br [[JOIN:bb[0-9]+]](%[[#ERROR_PAYLOAD]] :
+// CHECK:             %[[#SUCCESS_PAYLOAD:]] = unchecked_enum_data {{.*}}_AD__$s5throw8catching5inputS2f_tF_bb2__Pred__src_0_wrt_0_spec_bb1_1_ea09aa6f6026b6f94a4317cd1411d694.bb1!enumelt
+// CHECK-NEXT:        br [[JOIN]](%[[#SUCCESS_PAYLOAD]] :
+// CHECK:           [[JOIN]](%[[#SHARED:]] : $(predecessor: {{.*}}, Optional<()>)):
+// CHECK-NEXT:        %[[#OPTIONAL:]] = tuple_extract %[[#SHARED]] : {{.*}}, 1
+// CHECK-NEXT:        switch_enum %[[#OPTIONAL]] : $Optional<()>, case #Optional.some!enumelt: [[SOME:bb[0-9]+]], case #Optional.none!enumelt: [[NONE:bb[0-9]+]]
+// CHECK:           [[SOME]](%[[#]] : $()):
+// CHECK-NEXT:        // function_ref pullback of throwing(input:)
+// CHECK-NEXT:        %[[#THROW_PB:]] = function_ref @$s5throw8throwing5inputS2f_tKFTJpSpSr :
+// CHECK-NEXT:        %[[#]] = apply %[[#THROW_PB]](%[[#SEED]]) : $@convention(thin) (Float) -> Float
+// CHECK:           [[NONE]]:
+// CHECK-NEXT:        br bb{{[0-9]+}}(%[[#ZERO]] : $Float)
 
 // pullback of catching(input:)
 sil private [ossa] @$s5throw8catching5inputS2f_tFTJpSpSr : $@convention(thin) (Float, @owned _AD__$s5throw8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0) -> Float {

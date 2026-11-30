@@ -593,6 +593,13 @@ BridgedDeclObj BridgedPassContext::createAutoDiffBranchTracingEnumCase(
   return {static_cast<Decl *>(caseDecl)};
 }
 
+BridgedOwnedString BridgedPassContext::mangleWithAutoDiffBranchTracingEnum(
+    BridgedType enumType, SwiftInt argIdx, BridgedFunction vjp,
+    BridgedFunction pullback) const {
+  return BridgedOwnedString(Mangle::mangleAutoDiffSpecializedPullback(
+      pullback.getFunction(), vjp.getFunction(), enumType.unbridged(), argIdx));
+}
+
 BridgedOwnedString BridgedPassContext::mangleAutoDiffBranchTracingEnum(
     BridgedStringRef prefix, BridgedASTType schema, BridgedFunction vjp,
     BridgedSourceFile sourceFile) const {
