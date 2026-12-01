@@ -40,14 +40,10 @@ public struct Cloner<Context: MutatingContext> {
     self.target = .global(cloneToGlobal)
   }
 
-  /// All cloned instructions get `inst`'s location and scope. 
-  public init(cloneBefore inst: Instruction, _ context: Context) {
-    self.init(cloneBefore: inst, location: inst.location, context)
-  }
-
-  /// All cloned instructions get `location`.
-  public init(cloneBefore inst: Instruction, location: Location, _ context: Context) {
-    self.bridged = BridgedCloner(inst.bridged, location.bridged, context._bridged)
+  /// All cloned instructions use the given location, defaulting to the insertion point's location and scope.
+  public init(cloneBefore inst: Instruction, location: Location? = nil,
+              substitutions: SubstitutionMap = SubstitutionMap(), _ context: Context) {
+    self.bridged = BridgedCloner(inst.bridged, (location ?? inst.location).bridged, substitutions.bridged, context._bridged)
     self.context = context
     self.target = .function(inst.parentFunction)
   }

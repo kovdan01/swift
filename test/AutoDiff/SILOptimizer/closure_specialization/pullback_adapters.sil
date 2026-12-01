@@ -57,9 +57,7 @@ enum _AD__$s16PullbackAdapters10thinSubsetyS2f_SfSbtF_bb3__Pred__src_0_wrt_0 {
   case bb1((predecessor: _AD__$s16PullbackAdapters10thinSubsetyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, (Float) -> Float))
 }
 
-// closure #1 in makePullback<A, B>(_:_:)
-sil @$s16PullbackAdapters04makeA0ySf_q_txcq_m_xmtSBRzs18AdditiveArithmeticR_r0_lFSf_q_txcfU_ : $@convention(thin) <Seed, T where Seed : BinaryFloatingPoint, T : AdditiveArithmetic> (@in_guaranteed Seed) -> (Float, @out T) {
-} // end sil function '$s16PullbackAdapters04makeA0ySf_q_txcq_m_xmtSBRzs18AdditiveArithmeticR_r0_lFSf_q_txcfU_'
+sil @duplicateCaptureRoot : $@convention(thin) <Seed, T where Seed : BinaryFloatingPoint, T : AdditiveArithmetic> (@in_guaranteed Seed, Float, Float) -> (Float, @out T)
 
 // mixed<A>(_:_:)
 sil @$s16PullbackAdapters5mixedyS2f_xt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlF : $@convention(thin) <T where T : Differentiable, T == T.TangentVector> (Float, @in_guaranteed T) -> Float {
@@ -93,9 +91,9 @@ bb1:
   %21 = struct_extract %0, #Float._value
   %22 = builtin "fmul_FPIEEE32"(%20, %21) : $Builtin.FPIEEE32
   %23 = struct $Float (%22)
-  // function_ref closure #1 in makePullback<A, B>(_:_:)
-  %26 = function_ref @$s16PullbackAdapters04makeA0ySf_q_txcq_m_xmtSBRzs18AdditiveArithmeticR_r0_lFSf_q_txcfU_ : $@convention(thin) <τ_0_0, τ_0_1 where τ_0_0 : BinaryFloatingPoint, τ_0_1 : AdditiveArithmetic> (@in_guaranteed τ_0_0) -> (Float, @out τ_0_1)
-  %27 = partial_apply [callee_guaranteed] %26<Float, τ_0_0>() : $@convention(thin) <τ_0_0, τ_0_1 where τ_0_0 : BinaryFloatingPoint, τ_0_1 : AdditiveArithmetic> (@in_guaranteed τ_0_0) -> (Float, @out τ_0_1)
+  // The same source value occupies two capture slots below both adapters.
+  %26 = function_ref @duplicateCaptureRoot : $@convention(thin) <Seed, T where Seed : BinaryFloatingPoint, T : AdditiveArithmetic> (@in_guaranteed Seed, Float, Float) -> (Float, @out T)
+  %27 = partial_apply [callee_guaranteed] %26<Float, τ_0_0>(%0, %0) : $@convention(thin) <Seed, T where Seed : BinaryFloatingPoint, T : AdditiveArithmetic> (@in_guaranteed Seed, Float, Float) -> (Float, @out T)
   // function_ref thunk for @escaping @callee_guaranteed (@in_guaranteed Float) -> (@unowned Float, @out A)
   %28 = function_ref @$sS2fxIegndr_S2fxIegydr_16_Differentiation14DifferentiableRz13TangentVectorAaBPQzRszlTR : $@convention(thin) <τ_0_0 where τ_0_0 : Differentiable, τ_0_0 == τ_0_0.TangentVector> (Float, @guaranteed @callee_guaranteed (@in_guaranteed Float) -> (Float, @out τ_0_0)) -> (Float, @out τ_0_0)
   %29 = partial_apply [callee_guaranteed] %28<τ_0_0>(%27) : $@convention(thin) <τ_0_0 where τ_0_0 : Differentiable, τ_0_0 == τ_0_0.TangentVector> (Float, @guaranteed @callee_guaranteed (@in_guaranteed Float) -> (Float, @out τ_0_0)) -> (Float, @out τ_0_0)
@@ -127,16 +125,21 @@ bb3(%44 : $Float, %45 : @owned $_AD__$s16PullbackAdapters13genericSubsetyS2f_xSb
 } // end sil function '$s16PullbackAdapters13genericSubsetyS2f_xSbt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlFAcDRzAGRszlTJrSUUpSr'
 
 // CHECK:           {{^}}// specialized pullback of genericSubset<A>(_:_:_:)
-// CHECK-LABEL:     {{^}}sil private [ossa] @$s16PullbackAdapters13genericSubsetyS2f_xSbt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlFAcDRzAGRszlTJpSUUpSr00361_126$s16PullbackAdapters13genericSubsetyS2f_xSbt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlFAcDRzAGRszlTJrSUUpSr$s4main0138_AD__$s16PullbackAdapters13genericSubsetyS2f_xSbt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlF_bb3__Pred__src_0_wrt_0_16_ijklm6AaBPQzP50_spec_bb2_1_bb1_1_f2dc9a98fb6ea29f4c4002f34b9c1325OyxGD_hBHEImFDkIjaTf1nb_n :
-// CHECK:             // function_ref closure #1 in makePullback<A, B>(_:_:)
-// CHECK-NEXT:        %[[#ROOT:]] = function_ref @$s16PullbackAdapters04makeA0ySf_q_txcq_m_xmtSBRzs18AdditiveArithmeticR_r0_lFSf_q_txcfU_ :
-// CHECK-NEXT:        %[[#CLOSURE:]] = partial_apply [callee_guaranteed] %[[#ROOT]]<Float, τ_0_0>()
+// CHECK-LABEL:     {{^}}sil private [ossa] @$s16PullbackAdapters13genericSubset
+// CHECK:           {{^}}bb{{[0-9]+}}(%[[#PAYLOAD:]] : $(predecessor: {{[^,]+}}_bb1__Pred__
+// CHECK:             (%[[#]], %[[#CAPTURES:]]) = destructure_tuple %[[#PAYLOAD]]
+// CHECK-NEXT:        %[[#FIRST:]] = tuple_extract %[[#CAPTURES]], 0
+// CHECK-NEXT:        %[[#SECOND:]] = tuple_extract %[[#CAPTURES]], 1
+// CHECK:             %[[#ROOT:]] = function_ref @duplicateCaptureRoot
+// CHECK-NEXT:        %[[#CLOSURE:]] = partial_apply [callee_guaranteed] %[[#ROOT]]<Float, τ_0_0>(%[[#FIRST]], %[[#SECOND]])
 // CHECK-NEXT:        // function_ref thunk for @escaping
 // CHECK-NEXT:        %[[#THUNK:]] = function_ref @$sS2fxIegndr_S2fxIegydr_16_Differentiation14DifferentiableRz13TangentVectorAaBPQzRszlTR :
 // CHECK-NEXT:        %[[#ADAPTED:]] = partial_apply [callee_guaranteed] %[[#THUNK]]<τ_0_0>(%[[#CLOSURE]])
 // CHECK-NEXT:        // function_ref autodiff subset parameters thunk for pullback
 // CHECK-NEXT:        %[[#SUBSET:]] = function_ref @$sS2fxIegydr_TJSpSSpSrSUP :
-// CHECK-NEXT:        %[[#]] = apply %[[#SUBSET]]<τ_0_0>(%[[#]], %[[#ADAPTED]])
+// CHECK-NEXT:        %[[#COPY:]] = copy_value %[[#ADAPTED]]
+// CHECK-NEXT:        destroy_value %[[#ADAPTED]]
+// CHECK-NEXT:        %[[#]] = apply %[[#SUBSET]]<τ_0_0>(%[[#]], %[[#COPY]])
 // CHECK:           } // end sil function
 // pullback of genericSubset<A>(_:_:_:)
 sil private [ossa] @$s16PullbackAdapters13genericSubsetyS2f_xSbt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlFAcDRzAGRszlTJpSUUpSr : $@convention(thin) <τ_0_0 where τ_0_0 : Differentiable, τ_0_0 == τ_0_0.TangentVector> (Float, @owned _AD__$s16PullbackAdapters13genericSubsetyS2f_xSbt16_Differentiation14DifferentiableRz13TangentVectorAcDPQzRszlF_bb3__Pred__src_0_wrt_0_16_Differentiation14DifferentiableRz13TangentVectorAaBPQzRszl<τ_0_0>) -> Float {
