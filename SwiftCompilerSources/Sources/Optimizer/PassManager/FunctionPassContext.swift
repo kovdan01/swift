@@ -211,6 +211,15 @@ struct FunctionPassContext : MutatingContext {
     String(taking: bridgedPassContext.mangleWithChangedRepresentation(original.bridged))
   }
 
+  func mangleBranchTracingEnum(
+    prefix: String, schema: AST.`Type`, in vjp: Function, sourceFile: SourceFile
+  ) -> String {
+    prefix._withBridgedStringRef {
+      String(taking: bridgedPassContext.mangleAutoDiffBranchTracingEnum(
+        $0, schema.bridged, vjp.bridged, sourceFile))
+    }
+  }
+
   func getOrCreateSynthesizedFileContext(for sourceFile: SourceFile) -> DeclContext {
     UnknownDeclContext(bridged: BridgedPassContext.getOrCreateSynthesizedFileContext(sourceFile))
   }

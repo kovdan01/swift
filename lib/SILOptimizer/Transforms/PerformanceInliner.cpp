@@ -596,12 +596,15 @@ static bool isTrivialVJP(SILFunction *vjp) {
       if (!pai)
         continue;
 
-      auto *ti = dyn_cast_or_null<TupleInst>(getSingleUser(pai));
-      if (!ti)
-        return false;
+      SILValue pullback = pai;
+      while (auto *conversion =
+                 dyn_cast_or_null<ConvertFunctionInst>(getSingleUser(pullback)))
+        pullback = conversion;
 
-      auto *ri = dyn_cast_or_null<ReturnInst>(getSingleUser(ti));
-      if (!ri)
+      SILInstruction *user = getSingleUser(pullback);
+      if (auto *tuple = dyn_cast_or_null<TupleInst>(user))
+        user = getSingleUser(tuple);
+      if (!isa_and_nonnull<ReturnInst>(user))
         return false;
     }
   }
