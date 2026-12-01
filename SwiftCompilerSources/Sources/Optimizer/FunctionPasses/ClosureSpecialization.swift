@@ -1468,6 +1468,10 @@ private extension PullbackPayload {
     // payloads can be rewritten here only if their projections stay local.
     if value is UncheckedEnumDataInst,
        fields.contains(where: { $0.value.uses.users.contains(where: { $0 is BranchInst }) }) { return false }
+    for info in closureInfos where info.optionalWrapper != nil
+          && !fields.contains(where: { $0.index == info.indexInPayload }) {
+      rejectedRoots.insert(info.closure)
+    }
     for (index, field) in fields {
       switch kind(ofField: index, in: vjp) {
       case .unchanged:
@@ -1518,9 +1522,20 @@ private extension PullbackPayload {
   }
 }
 
+// Retyping the optional also retypes the payload on its .some edge.
+private func matchOptionalClosureSwitch(_ value: Value) -> (dispatch: SwitchEnumInst, callback: Argument)? {
+  guard value.type.isOptional, let dispatch = value.uses.singleUse?.instruction as? SwitchEnumInst,
+        dispatch.getSuccessorForDefault() == nil,
+        let some = dispatch.getUniqueSuccessor(forCaseIndex: Builder.optionalSomeCaseIndex),
+        some.hasSinglePredecessor, let callback = some.arguments.singleElement, callback.ownership == .owned
+  else { return nil }
+  return (dispatch, callback)
+}
+
 // Capture cleanup is emitted at a single call site. Discard-only paths or
 // repeated calls would need separate cleanup or per-call copies.
 private func hasSingleClosureApply(_ value: Value) -> Bool {
+  let value = matchOptionalClosureSwitch(value)?.callback ?? value
   guard let use = value.uses.ignore(usersOfType: DestroyValueInst.self).singleUse,
         let apply = use.instruction as? ApplyInst,
         use == apply.operands[ApplyOperandConventions.calleeIndex] else { return false }
@@ -1533,6 +1548,9 @@ private func eraseDeadSpecializedClosures(
   from closuresInBTE: [ClosureInBTE],
   context: FunctionPassContext
 ) {
+  for wrapper in Set(closuresInBTE.compactMap(\.optionalWrapper)) where wrapper.uses.ignoreDebugUses.isEmpty {
+    context.erase(instruction: wrapper)
+  }
   // Discovery records each root's adapters from root to stored closure.
   // Several enum cases can describe the same chain.
   for info in closuresInBTE {
@@ -1572,16 +1590,21 @@ private func specializeBTEValuesInVJP(
 }
 
 private func rewritePayloadTuplesInVJP(
-  payloadTypes: [TupleInst: Type],
+  vjp: Function, payloadTypes: [TupleInst: Type],
   closureInfos: [ClosureInBTE], context: FunctionPassContext
 ) {
-  // A stored value can occur in several payloads.
+  // A stored value can occur in several payloads. Optional.none needs no captures.
   let closures = Dictionary(closureInfos.map { ($0.useInPayload.value.hashable, $0) }, uniquingKeysWith: { first, _ in first })
   for (payload, type) in payloadTypes where payload.type != type {
     let builder = Builder(before: payload, context)
     let elements = zip(payload.operands.values, type.tupleElements).map { value, fieldType -> Value in
       if value.type == fieldType { return value }
-      return builder.createTuple(type: fieldType, elements: closures[value.hashable]!.capturedArgs)
+      func captures(_ type: Type) -> TupleInst {
+        builder.createTuple(type: type, elements: closures[value.hashable]!.capturedArgs)
+      }
+      guard let wrapper = value as? EnumInst else { return captures(fieldType) }
+      let payloadType = fieldType.getEnumCases(in: vjp)![wrapper.caseIndex]!.payload
+      return builder.createEnum(caseIndex: wrapper.caseIndex, payload: payloadType.map(captures), enumType: fieldType)
     }
     payload.replace(with: builder.createTuple(type: type, elements: elements), context)
   }
@@ -1639,6 +1662,14 @@ private func cloneStoredClosure(
 private func rewriteStoredClosureUses(
   _ captures: Value, closureInfo: ClosureInBTE, _ context: FunctionPassContext
 ) {
+  var captures = captures
+  if let (dispatch, callback) = matchOptionalClosureSwitch(captures) {
+    // The case declarations still belong to Optional. Only the payload and its ownership can change.
+    if captures.hasTrivialType { dispatch.setForwardingOwnership(to: .none, context) }
+    let type = captures.type.getEnumCases(in: callback.parentFunction)![Builder.optionalSomeCaseIndex]!.payload!
+    captures = callback.parentBlock.replacePhiArgumentAndReplaceAllUses(
+      at: callback.index, type: type, ownership: callback.ownership, context)
+  }
   context.erase(instructions: captures.uses.users(ofType: DestroyValueInst.self))
   let apply = captures.uses.singleUse!.instruction as! ApplyInst
   let builder = Builder(before: apply, context)
@@ -2245,6 +2276,29 @@ private func agreedClosureFields(
   return producers.mapValues { mergeClosureFields($0, rejectingRootsInto: &rejectedRoots) }
 }
 
+// A folded try_apply can leave the pullback with two incoming cases while
+// the VJP constructs only one. Use the surviving layout for both cases.
+private func addFoldedThrowingCases(
+  to fields: inout [BTECaseKey: [ClosureInBTE]], from arguments: [PullbackPayload], bteTypes: Set<Type>
+) -> Bool {
+  let constructed = Set(fields.keys)
+  for argument in arguments {
+    let incoming = argument.incomingCases
+    guard incoming.count == 2,
+          let callback = incoming[0].element.payload?.tupleElements.last,
+          callback.isOptional, callback.rawType.optionalObjectType.isLoweredFunction,
+          incoming[0].element.name == incoming[1].element.name,
+          incoming[0].element.payload == incoming[1].element.payload,
+          incoming.allSatisfy({ bteTypes.contains($0.type) }) else { continue }
+    let cases = incoming.map { BTECaseKey(type: $0.type, index: $0.element.index) }
+    guard let missing = cases.first(where: { !constructed.contains($0) }),
+          let present = cases.first(where: constructed.contains) else { continue }
+    let layout = fields[present]!
+    if let previous = fields.updateValue(layout, forKey: missing), previous != layout { return false }
+  }
+  return true
+}
+
 private struct AutoDiffSpecializationInfo {
   let pullback: Function
   let closuresInBTE: [ClosureInBTE]
@@ -2278,16 +2332,13 @@ private struct AutoDiffSpecializationInfo {
 
     // Every producer and consumer must agree before a closure can be removed.
     var rejectedRoots = Set<SingleValueInstruction>()
-    let fields = agreedClosureFields(closures, consumers: consumers, in: vjp, rejectedRoots: &rejectedRoots)
+    var fields = agreedClosureFields(closures, consumers: consumers, in: vjp, rejectedRoots: &rejectedRoots)
     let payloads: [PullbackPayload]?
     if closures.isEmpty {
       payloads = []
-    } else if vjp.convention.errorResult != nil || consumers.keys.contains(where: { tuple in
-      tuple.operands.contains { $0.value.type.isOptional && $0.value.type.rawType.optionalObjectType.isLoweredFunction }
-    }) {
-      payloads = nil
     } else {
       let arguments = pullback.blocks.flatMap { $0.arguments.compactMap { PullbackPayload($0, vjp: vjp) } }
+      guard addFoldedThrowingCases(to: &fields, from: arguments, bteTypes: bteTypes) else { return nil }
       payloads = analyzePullbackPayloadArguments(
         arguments, in: pullback, entryBTE: bteArgument, vjp: vjp,
         bteTypes: bteTypes, closuresByCase: fields, rejectedRoots: &rejectedRoots)
@@ -2436,7 +2487,7 @@ private func specializeAgainstBTE(in vjp: Function, context: FunctionPassContext
   pai.replace(withCallTo: specializedPullback, arguments: Array(pai.arguments), context)
 
   rewritePayloadTuplesInVJP(
-    payloadTypes: payloadTypes,
+    vjp: vjp, payloadTypes: payloadTypes,
     closureInfos: analysis.closuresInBTE, context: context)
   eraseDeadSpecializedClosures(from: analysis.closuresInBTE, context: context)
 }
