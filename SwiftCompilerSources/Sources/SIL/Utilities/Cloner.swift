@@ -46,8 +46,11 @@ public struct Cloner<Context: MutatingContext> {
   }
 
   /// All cloned instructions get `location`.
-  public init(cloneBefore inst: Instruction, location: Location, _ context: Context) {
-    self.bridged = BridgedCloner(inst.bridged, location.bridged, context._bridged)
+  /// Pass `substitutions` to express types from the source instruction in the
+  /// destination function's generic environment.
+  public init(cloneBefore inst: Instruction, location: Location,
+              substitutions: SubstitutionMap = SubstitutionMap(), _ context: Context) {
+    self.bridged = BridgedCloner(inst.bridged, location.bridged, context._bridged, substitutions.bridged)
     self.context = context
     self.target = .function(inst.parentFunction)
   }
