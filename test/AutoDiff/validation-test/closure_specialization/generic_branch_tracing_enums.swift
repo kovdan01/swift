@@ -11,13 +11,13 @@ var tests = TestSuite("GenericBranchTracingEnums")
 
 // MARK: - Concrete instantiations of a generic branch tracing enum
 
-// CHECK-LABEL:     {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_676b236014c412bb2c7e220afe107f49 {
-// CHECK-NEXT:        case bb2((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb2__Pred__src_0_wrt_0_l<String>, ()))
-// CHECK:             case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
-// CHECK-LABEL:     {{^}}}
 // CHECK-LABEL:     {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_ae1a6633f541337b55a1f7f365d2594d {
 // CHECK-NEXT:        case bb2((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb2__Pred__src_0_wrt_0_l<Int>, ()))
 // CHECK:             case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<Int>, (Float, Float)))
+// CHECK-LABEL:     {{^}}}
+// CHECK-LABEL:     {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_676b236014c412bb2c7e220afe107f49 {
+// CHECK-NEXT:        case bb2((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb2__Pred__src_0_wrt_0_l<String>, ()))
+// CHECK:             case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
 // CHECK-LABEL:     {{^}}}
 
 // The concrete VJP returns a pullback that captures an instantiation of the
@@ -46,6 +46,19 @@ public func nestedEnum<T>(_ x: Float, _ type: T.Type, _ flag: Bool) -> Float {
   return x * x
 }
 
+// CHECK:           {{^}}// specialized pullback of stringNestedEnum(_:_:)
+// CHECK-LABEL:     {{^}}sil private @$s3src16stringNestedEnumyS2f_SbtFTJpSUpSr054$s3src10nestedEnumyS2f_xmSbtlFlTJpSUUpSrSS_Tg500185_48efg1_hij3TJrlmn20_Tt0g5$s3src047_AD__efg1_hI99F_bb5__Pred__A62_0_wrt_0_l_spec_bb4_1_bb3_1_2_5347489be9ae79b6b81824d2dec0307cOD_gmIFJeGDfIeTf1nb_nAA01_r2__efg1_hi2F_s2__t2__a3_0_v5_0_l_w1_x3_1_y12_1_2_5347489Z0OTf1nE_n :
+// CHECK:             switch_enum %[[#]], case #_AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb4_1_bb3_1_2_5347489be9ae79b6b81824d2dec0307c.
+// CHECK:           bb[[#]](%[[#]] : $(predecessor: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb3__Pred__src_0_wrt_0_l<String>, (Float, Float), (_: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l<Int>))):
+// CHECK:             switch_enum %[[#]], case #_AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l.
+// CHECK:           {{^}}// specialized pullback of doubleNestedEnum(_:_:)
+// CHECK-LABEL:     {{^}}sil private @$s3src16doubleNestedEnumyS2f_SbtFTJpSUpSr054$s3src10nestedEnumyS2f_xmSbtlFlTJpSUUpSrSd_Tg500185_48efg1_hij3TJrlmn20_Tt0g5$s3src047_AD__efg1_hI99F_bb5__Pred__A62_0_wrt_0_l_spec_bb4_1_bb3_1_2_a66db241044a2703e041093786d1fa0dOD_gmIFJeGDfIeTf1nb_nAA01_r2__efg1_hi2F_s2__t2__a3_0_v5_0_l_w1_x3_1_y5_1_2_Z0OTf1nE_n :
+// CHECK:             switch_enum %[[#]], case #_AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb4_1_bb3_1_2_a66db241044a2703e041093786d1fa0d.
+// CHECK:           bb[[#]](%[[#]] : $(predecessor: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb3__Pred__src_0_wrt_0_l<Double>, (Float, Float), (_: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l<Int>))):
+// CHECK:             switch_enum %[[#]], case #_AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l.
+// The concrete instantiations dispatch on their own branch tracing enum types.
+// CHECK-DAG:         switch_enum %[[#]], case #_AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_676b236014c412bb2c7e220afe107f49.
+// CHECK-DAG:         switch_enum %[[#]], case #_AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_ae1a6633f541337b55a1f7f365d2594d.
 
 @differentiable(reverse, wrt: x)
 public func stringNestedEnum(_ x: Float, _ flag: Bool) -> Float {

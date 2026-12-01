@@ -22,6 +22,7 @@
 #include "swift/SILOptimizer/Utils/BasicBlockOptUtils.h"
 #include "swift/SILOptimizer/Utils/CFGOptUtils.h"
 #include "swift/SILOptimizer/Utils/Devirtualize.h"
+#include "swift/SILOptimizer/Utils/DifferentiationMangler.h"
 #include "swift/SILOptimizer/Utils/Generics.h"
 #include "swift/SILOptimizer/Utils/OwnershipOptUtils.h"
 #include "swift/SILOptimizer/Utils/PerformanceInlinerUtils.h"
@@ -197,6 +198,16 @@ namespace {
 
 using Weight = ShortestPathAnalysis::Weight;
 
+// Collected lazily for VJP call sites, before inlining changes any bodies.
+struct AutoDiffInliningCallerInfo {
+  explicit AutoDiffInliningCallerInfo(SILFunction *caller);
+
+  bool isVJP;
+  bool hasLoops = false;
+  PartialApplyInst *pullbackWithBTE = nullptr;
+  llvm::DenseMap<SILFunction *, bool> calleeHasLoopContext;
+};
+
 class SILPerformanceInliner {
   StringRef PassName;
   SILOptFunctionBuilder &FuncBuilder;
@@ -260,7 +271,8 @@ class SILPerformanceInliner {
   bool decideInWarmBlock(
       FullApplySite AI, Weight CallerWeight, ConstantTracker &callerTracker,
       int &NumCallerBlocks,
-      const llvm::DenseMap<SILBasicBlock *, uint64_t> &BBToWeightMap);
+      const llvm::DenseMap<SILBasicBlock *, uint64_t> &BBToWeightMap,
+      std::optional<AutoDiffInliningCallerInfo> &autoDiffCallerInfo);
 
   bool decideInColdBlock(FullApplySite AI, SILFunction *Callee, int numCallerBlocks);
 
@@ -485,10 +497,16 @@ bool isAllocator(SILFunction *callee) {
 //   %topPb = partial_apply(..., %reabstractedPb, ...)
 //   %tuple = tuple(..., %topPb)
 //   return %tuple
-static bool hasPullbackOnlyDirectUses(FullApplySite applySiteOfVJP) {
+// The caller can also return %topPb directly.
+//
+// The caller can also store %pb directly in a branch tracing enum payload.
+//
+// The pullback is the last direct result of a VJP. If the primal has only
+// indirect results, the VJP can return the pullback by itself.
+static SILValue getVJPPullbackResult(FullApplySite applySiteOfVJP) {
   auto *applyOfVJP = dyn_cast<ApplyInst>(applySiteOfVJP.getInstruction());
   if (applyOfVJP == nullptr)
-    return false;
+    return nullptr;
 
   SILValue calleePullback = nullptr;
   if (applyOfVJP->getType().isTuple()) {
@@ -504,7 +522,7 @@ static bool hasPullbackOnlyDirectUses(FullApplySite applySiteOfVJP) {
         calleePullback = dti->getResult(numTupleElements - 1);
         break;
       } else {
-        return false;
+        return nullptr;
       }
     }
   } else {
@@ -512,11 +530,32 @@ static bool hasPullbackOnlyDirectUses(FullApplySite applySiteOfVJP) {
   }
   assert(calleePullback != nullptr);
   assert(calleePullback->getType().isFunction());
+  return calleePullback;
+}
 
-  auto getSingleUser = [](SILValue val) -> SILInstruction * {
-    auto *use = val->getSingleUse();
-    return use ? use->getUser() : nullptr;
-  };
+static SILInstruction *getSingleUser(SILValue value) {
+  auto *use = value->getSingleUse();
+  return use ? use->getUser() : nullptr;
+}
+
+enum class PullbackUse {
+  Other,
+  ReturnedInTuple,
+  ReturnedDirectly,
+  StoredInEnum
+};
+
+static PullbackUse getPullbackUse(FullApplySite call) {
+  auto calleePullback = getVJPPullbackResult(call);
+  if (!calleePullback)
+    return PullbackUse::Other;
+  if (auto *payload = dyn_cast_or_null<TupleInst>(getSingleUser(calleePullback))) {
+    auto *bte = dyn_cast_or_null<EnumInst>(getSingleUser(payload));
+    if (bte &&
+        isAutodiffBranchTracingEnumInVJP(bte->getType(), call.getFunction()))
+      return PullbackUse::StoredInEnum;
+    return PullbackUse::Other;
+  }
 
   // Treat reabstraction thunks and AutoDiff subset
   // parameter thunks as transparent adapters.
@@ -559,28 +598,23 @@ static bool hasPullbackOnlyDirectUses(FullApplySite applySiteOfVJP) {
     pai = next;
   }
   if (!pai)
-    return false;
+    return PullbackUse::Other;
 
-  auto *ti = dyn_cast_or_null<TupleInst>(getSingleUser(pai));
-  if (!ti)
-    return false;
-
-  auto *ri = dyn_cast_or_null<ReturnInst>(getSingleUser(ti));
-  if (!ri)
-    return false;
-
-  return true;
+  SILInstruction *user = getSingleUser(pai);
+  if (auto *tuple = dyn_cast_or_null<TupleInst>(user)) {
+    if (isa_and_nonnull<ReturnInst>(getSingleUser(tuple)))
+      return PullbackUse::ReturnedInTuple;
+  } else if (isa_and_nonnull<ReturnInst>(user) &&
+             llvm::is_contained(pai->getArguments(), calleePullback)) {
+    return PullbackUse::ReturnedDirectly;
+  }
+  return PullbackUse::Other;
 }
 
 // Treat VJP as trivial if both statements below hold.
 // 1. Callees for all full apply sites are known and are not VJPs.
 // 2. The only partial_apply is the one for top-level pullback.
 static bool isTrivialVJP(SILFunction *vjp) {
-  auto getSingleUser = [](SILValue val) -> SILInstruction * {
-    auto *use = val->getSingleUse();
-    return use ? use->getUser() : nullptr;
-  };
-
   for (auto &bb : *vjp) {
     for (auto &inst : bb) {
       if (auto applySite = FullApplySite::isa(&inst)) {
@@ -612,57 +646,124 @@ static bool isTrivialVJP(SILFunction *vjp) {
   return true;
 }
 
-static bool isProfitableToInlineAutodiffVJP(FullApplySite applySiteOfVJP,
-                                            StringRef stageName) {
-  SILFunction *caller = applySiteOfVJP.getFunction();
-  SILFunction *calleeVJP = applySiteOfVJP.getReferencedFunctionOrNull();
-  assert(calleeVJP);
-
-  bool isLowLevelFunctionPassPipeline = stageName == "LowLevel,Function";
-  auto isCallerVJP = isFunctionAutodiffVJP(caller);
-  auto callerHasControlFlow = caller->size() > 1;
-
-  // If the pass is being run as part of the low-level function pass pipeline,
-  // the autodiff closure-spec optimization is done doing its work. Therefore,
-  // all VJPs should be considered for inlining.
-  if (isLowLevelFunctionPassPipeline) {
-    return true;
+static PartialApplyInst *getTopLevelPullback(SILFunction *vjp) {
+  for (auto &block : *vjp) {
+    auto *ret = dyn_cast<ReturnInst>(block.getTerminator());
+    if (!ret)
+      continue;
+    SILValue result = ret->getOperand();
+    if (auto *tuple = dyn_cast<TupleInst>(result)) {
+      assert(tuple->getNumOperands() > 0);
+      result = tuple->getOperand(tuple->getNumOperands() - 1);
+    }
+    if (auto *conversion = dyn_cast<ConvertFunctionInst>(result))
+      result = conversion->getOperand();
+    return dyn_cast<PartialApplyInst>(result);
   }
+  return nullptr;
+}
 
-  // Always consider derivative thunks for inlining. It does not harm ADCS since
-  // explicit derivative is by itself subject for ADCS optimization.
-  if (calleeVJP->isThunk() == IsThunk_t::IsThunk) {
-    return true;
-  }
-
-  // Inlining of VJPs which are guaranteed to gain no optimization effect from
-  // ADCS does not harm ADCS effectiveness (we know in advance that it would not
-  // be effective). Always consider for inlining.
-  if (isTrivialVJP(calleeVJP)) {
-    return true;
-  }
-
-  // After inlining to a non-VJP caller, we can no longer run ADCS for the
-  // callee VJP. Skip inlining for now.
-  if (!isCallerVJP) {
+static bool capturesBranchTracingEnum(PartialApplyInst *pullback) {
+  if (!pullback)
     return false;
-  }
-
-  if (isCallerVJP && callerHasControlFlow) {
-    // If pullback extracted from this VJP call result is only passed to
-    // top-level pullback of caller VJP, consider this callee VJP for inlining.
-    // It does not harm ADCS effectiveness since it properly handles nested
-    // inlining by running multiple specialization rounds and immediately
-    // folding partial_apply+apply pairs in the specialized caller pullback.
-    if (hasPullbackOnlyDirectUses(applySiteOfVJP))
+  for (SILValue arg : pullback->getArguments())
+    if (isAutodiffBranchTracingEnumInVJP(arg->getType(),
+                                         pullback->getFunction()))
       return true;
+  return false;
+}
 
-    // TODO: allow inlining into VJP callers with control flow when ADCS handles
-    // this properly.
-    return false;
-  }
+static bool vjpHasLoopContext(SILFunction *vjp) {
+  for (SILBasicBlock &bb : *vjp)
+    for (SILInstruction &inst : bb)
+      if (auto *builtinInst = dyn_cast<BuiltinInst>(&inst))
+        if (builtinInst->getName().is("autoDiffProjectTopLevelSubcontext"))
+          return true;
+  return false;
+}
 
+AutoDiffInliningCallerInfo::AutoDiffInliningCallerInfo(SILFunction *caller)
+    : isVJP(isFunctionAutodiffVJP(caller)) {
+  if (!isVJP)
+    return;
+  hasLoops = vjpHasLoopContext(caller);
+  auto *pullback = getTopLevelPullback(caller);
+  if (capturesBranchTracingEnum(pullback))
+    pullbackWithBTE = pullback;
+}
+
+static bool isWithinVJPInliningBudget(SILFunction *caller,
+                                      SILFunction *calleeVJP) {
+  // Reserve the ordinary call budget for inlining the flattened VJP into its
+  // consumers. Charge the current bodies before simplification to bound growth.
+  int remainingCost = RemovedCallBenefit;
+  for (auto *function : {caller, calleeVJP})
+    for (auto &block : *function)
+      for (auto &instruction : block) {
+        remainingCost -= int(instructionInlineCost(instruction));
+        if (remainingCost < 0)
+          return false;
+      }
   return true;
+}
+
+static bool isProfitableToInlineAutodiffVJP(
+    FullApplySite call, SILFunction *callee, StringRef stageName,
+    std::optional<AutoDiffInliningCallerInfo> &callerInfo) {
+  // ADCS is finished at the low-level stage. Derivative thunks can inline
+  // earlier because their explicit derivative still gets ADCS. A trivial VJP
+  // has no nested pullback calls for ADCS to specialize.
+  if (stageName == "LowLevel,Function" ||
+      callee->isThunk() == IsThunk_t::IsThunk || isTrivialVJP(callee))
+    return true;
+
+  auto *caller = call.getFunction();
+  if (!callerInfo)
+    callerInfo.emplace(caller);
+  // After inlining into a non-VJP caller, ADCS can no longer run on the callee.
+  if (!callerInfo->isVJP)
+    return false;
+
+  auto [calleeLoop, inserted] =
+      callerInfo->calleeHasLoopContext.try_emplace(callee, false);
+  if (inserted)
+    calleeLoop->second = vjpHasLoopContext(callee);
+  auto use = getPullbackUse(call);
+  bool returnedInTuple = use == PullbackUse::ReturnedInTuple;
+  auto *calleePullback = getTopLevelPullback(callee);
+  bool calleeHasBTE = capturesBranchTracingEnum(calleePullback);
+  auto *callerPullbackWithBTE = callerInfo->pullbackWithBTE;
+
+  if (callerInfo->hasLoops)
+    return returnedInTuple && (calleeLoop->second || !calleeHasBTE);
+  if (calleeLoop->second)
+    return returnedInTuple && !callerPullbackWithBTE;
+
+  // Let ADCS specialize the callee's enum before inlining. When the caller
+  // has no enum or returns the captured pullback in a tuple, ADCS can handle
+  // the nested captures in subsequent specialization rounds.
+  if (calleeHasBTE)
+    return false;
+  if (!callerPullbackWithBTE || returnedInTuple)
+    return true;
+
+  // Leave the callee's function captures for ADCS to specialize first.
+  auto isCallback = [](SILValue capture) {
+    return capture->getType().isFunction();
+  };
+  if (!calleePullback || !calleePullback->getReferencedFunctionOrNull() ||
+      llvm::any_of(calleePullback->getArguments(), isCallback))
+    return false;
+
+  if (use == PullbackUse::StoredInEnum) {
+    // Mid-level inlining exposes a straight-line pullback to the second ADCS run.
+    return stageName == "MidLevel,Function" && callee->size() == 1;
+  }
+  // A caller returning just its bound pullback must stay small enough to
+  // inline into the gradient computation that can eliminate its enum.
+  return use == PullbackUse::ReturnedDirectly &&
+         llvm::count_if(callerPullbackWithBTE->getArguments(), isCallback) == 1 &&
+         isWithinVJPInliningBudget(caller, callee);
 }
 
 static bool isConstantValue(SILValue v, ValueSet &visited) {
@@ -707,11 +808,6 @@ bool SILPerformanceInliner::isProfitableToInline(
   SILFunction *Callee = AI.getReferencedFunctionOrNull();
   assert(Callee);
   bool IsGeneric = AI.hasSubstitutions();
-
-  if (isFunctionAutodiffVJP(Callee) &&
-      !isProfitableToInlineAutodiffVJP(AI, this->pm->getStageName())) {
-    return false;
-  }
 
   // Start with a base benefit.
   int BaseBenefit = isa<BeginApplyInst>(AI) ? RemovedCoroutineCallBenefit
@@ -1173,7 +1269,8 @@ static std::optional<bool> shouldInlineGeneric(FullApplySite AI,
 bool SILPerformanceInliner::decideInWarmBlock(
     FullApplySite AI, Weight CallerWeight, ConstantTracker &callerTracker,
     int &NumCallerBlocks,
-    const llvm::DenseMap<SILBasicBlock *, uint64_t> &BBToWeightMap) {
+    const llvm::DenseMap<SILBasicBlock *, uint64_t> &BBToWeightMap,
+    std::optional<AutoDiffInliningCallerInfo> &autoDiffCallerInfo) {
   if (AI.hasSubstitutions()) {
     // Only inline generics if definitively clear that it should be done.
     auto ShouldInlineGeneric = shouldInlineGeneric(AI, NumCallerBlocks);
@@ -1189,6 +1286,11 @@ bool SILPerformanceInliner::decideInWarmBlock(
                             << Callee->getName() << '\n');
     return true;
   }
+
+  if (isFunctionAutodiffVJP(Callee) &&
+      !isProfitableToInlineAutodiffVJP(AI, Callee, pm->getStageName(),
+                                       autoDiffCallerInfo))
+    return false;
 
   return isProfitableToInline(AI, CallerWeight, callerTracker, NumCallerBlocks,
                               BBToWeightMap);
@@ -1389,6 +1491,7 @@ void SILPerformanceInliner::collectAppliesToInline(
   // Go through all instructions and find candidates for inlining.
   // We do this in dominance order for the constTracker.
   SmallVector<FullApplySite, 8> InitialCandidates;
+  std::optional<AutoDiffInliningCallerInfo> autoDiffCallerInfo;
   while (SILBasicBlock *block = domOrder.getNext()) {
     constTracker.beginBlock();
     Weight BlockWeight;
@@ -1433,7 +1536,7 @@ void SILPerformanceInliner::collectAppliesToInline(
         Weight W(BlockWeight, WeightCorrections.lookup(AI));
 
         if (decideInWarmBlock(AI, W, constTracker, NumCallerBlocks,
-                              BBToWeightMap)) {
+                              BBToWeightMap, autoDiffCallerInfo)) {
           InitialCandidates.push_back(AI);
         }
       }

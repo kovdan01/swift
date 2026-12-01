@@ -7,12 +7,12 @@ import _Differentiation
 
 // MARK: - Distinct branch tracing enums for bound generic arguments
 
-// BTE-LABEL:      {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_0fe4de263f3818ca73007b412f4c9105 {
-// BTE:              case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
-// BTE-LABEL:      {{^}}}
-
 // BTE-LABEL:      {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_b3709be8585a7316f5dbd88ca7219180 {
 // BTE:              case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<Int>, (Float, Float)))
+// BTE-LABEL:      {{^}}}
+
+// BTE-LABEL:      {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_0fe4de263f3818ca73007b412f4c9105 {
+// BTE:              case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
 // BTE-LABEL:      {{^}}}
 
 // The VJPs are already concrete, but their shared enum declaration still has a
