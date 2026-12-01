@@ -220,14 +220,71 @@ public func branchOnTangent(_ x: Scalar, _ flag: Bool) -> Float {
 // The tangent switch is unrelated to the branch tracing enum. Its default edge must
 // survive cloning the pullback.
 
+// MARK: - Preserving coroutine successors
+
+public struct Accumulator: Differentiable {
+  public var value: Float
+  public init(_ value: Float) { self.value = value }
+
+  public var state: Float {
+    get { value }
+    set { value = newValue }
+    _modify { yield &value }
+  }
+}
+
+// The single-yield accessor exposes a partial_apply for its pullback.
+@differentiable(reverse, wrt: x)
+public func mutateAndBranch(_ x: Float, _ flag: Bool) -> Float {
+  var model = Accumulator(x)
+  model.state *= x
+  if flag { return model.state * x }
+  return model.state
+}
+
+struct Pair: Differentiable {
+  var first: Float
+  var second: Float
+  @noDerivative var chooseFirst: Bool
+
+  var selected: Float {
+    get { chooseFirst ? first : second }
+    _modify {
+      if chooseFirst { yield &first } else { yield &second }
+    }
+  }
+}
+
+// The two-yield accessor produces its pullback dynamically from end_apply.
+@differentiable(reverse, wrt: x)
+public func mutateSelected(_ x: Float, _ chooseFirst: Bool, _ scale: Bool) -> Float {
+  var pair = Pair(first: x, second: x, chooseFirst: chooseFirst)
+  pair.selected *= x
+  if scale { return pair.first * x }
+  return pair.second
+}
+
 // MARK: - Rewriting only affected predecessor types
 
 // The switch arms save captures at the merge. The switch predecessors and
 // the inputs to the first nested merge keep their original branch tracing enum types.
 // UNCHANGED-NOT:   enum _AD__$s3src6sparseyS2f_SitF_bb{{[0-6]}}__Pred__src_0_wrt_0_spec_
+// UNCHANGED-NOT:   enum _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb{{[0-2]}}__Pred__src_0_wrt_0_spec_
 
 // BTE-LABEL:      {{^}}enum _AD__$s3src6sparseyS2f_SitF_bb7__Pred__src_0_wrt_0_spec_bb5_1_2_bb3_1_2_bb1_1_2_5035aafd6408a9da30046f35b9f93dc0 {
 // BTE:              case bb5((predecessor: _AD__$s3src6sparseyS2f_SitF_bb5__Pred__src_0_wrt_0, (), (Float, Float)))
+// BTE-LABEL:      {{^}}}
+
+// BTE-LABEL:      {{^}}enum _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb3__Pred__src_0_wrt_0_spec_bb2_1_bb1_1_f10c61852cbb2443d08048649002a322 {
+// BTE-LABEL:      {{^}}enum _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb5__Pred__src_0_wrt_0_spec_1c3bc5f6a0febba1927feaf3d445006d {
+// BTE-NEXT:         case bb3((predecessor: _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb3__Pred__src_0_wrt_0_spec_bb2_1_bb1_1_f10c61852cbb2443d08048649002a322))
+// BTE-LABEL:      {{^}}}
+// BTE-LABEL:      {{^}}enum _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb4__Pred__src_0_wrt_0_spec_80780696f8ec2717c7c10710c230b8b5 {
+// BTE-NEXT:         case bb3((predecessor: _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb3__Pred__src_0_wrt_0_spec_bb2_1_bb1_1_f10c61852cbb2443d08048649002a322))
+// BTE-LABEL:      {{^}}}
+// BTE-LABEL:      {{^}}enum _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb6__Pred__src_0_wrt_0_spec_bb4_1_a21bfbc2aee785c0d291df8bb5a2714d {
+// BTE-NEXT:         case bb5((predecessor: _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb5__Pred__src_0_wrt_0_spec_1c3bc5f6a0febba1927feaf3d445006d))
+// BTE:              case bb4((predecessor: _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb4__Pred__src_0_wrt_0_spec_80780696f8ec2717c7c10710c230b8b5, (Float, Float)))
 // BTE-LABEL:      {{^}}}
 
 // CHECK:           {{^}}// reverse-mode derivative of sparse(_:_:)
@@ -245,6 +302,20 @@ public func sparse(_ x: Float, _ tag: Int) -> Float {
   case 2: return (x + 3) * x
   default: return x
   }
+}
+
+// CHECK:           {{^}}// reverse-mode derivative of nestedPredecessors(_:_:_:)
+// CHECK-LABEL:     {{^}}sil @$s3src18nestedPredecessorsyS2f_S2btFTJrSUUpSr :
+// CHECK:             // function_ref specialized pullback of nestedPredecessors(_:_:_:)
+// CHECK-NEXT:        %[[#NESTED:]] = function_ref @$s3src18nestedPredecessorsyS2f_S2btFTJpSUUpSr00178_45$s3src18nestedPredecessorsyS2f_S2btFTJrSUUpSr$s3src053_AD__$s3src18nestedPredecessorsyS2f_S2btF_bb6__Pred__A52_0_wrt_0_spec_bb4_1_a21bfbc2aee785c0d291df8bb5a2714dOD_IACEGelwfBeTf1nb_n :
+// CHECK-NEXT:        partial_apply [callee_guaranteed] %[[#NESTED]](
+// CHECK:           } // end sil function
+
+// Both successors require a new type even though they only carry a predecessor.
+@differentiable(reverse, wrt: x)
+public func nestedPredecessors(_ x: Float, _ first: Bool, _ second: Bool) -> Float {
+  let interim = first ? x * x : x + x
+  return second ? interim * x : interim
 }
 
 // CHECK:           {{^}}// reverse-mode derivative of closure #1 in makeBranchClosure()
@@ -267,3 +338,25 @@ public func sparse(_ x: Float, _ tag: Int) -> Float {
 // CHECK-NEXT:        %[[#GLOBAL_RESULT:]] = tuple (%[[#]], %[[#GLOBAL_PB]])
 // CHECK-NEXT:        return %[[#GLOBAL_RESULT]]
 // CHECK-NEXT:      } // end sil function
+
+// The optimized pullbacks keep a paired coroutine access around the two
+// multiplications of the saved values.
+// CHECK:           {{^}}// specialized pullback of mutateAndBranch(_:_:)
+// CHECK-LABEL:     {{^}}sil private @$s3src15mutateAndBranchyS2f_SbtFTJpSUpSr00177_40$s3src15mutateAndBranchyS2f_SbtFTJrSUpSr$s3src049_AD__$s3src15mutateAndBranchyS2f_SbtF_bb3__Pred__A60_0_wrt_0_spec_bb2_1_bb1_1_2_025e6f1438157bae697ad925918665f4OD_dyHJFeivfAeTf1nb_nTf4ng_n :
+// CHECK:             %[[#ACCESS:]] = convert_function %[[#]] to $@yield_once @callee_guaranteed (@inout Accumulator.TangentVector) -> @yields @inout Float
+// CHECK-NEXT:        (%[[#YIELD:]], %[[#TOKEN:]]) = begin_apply %[[#ACCESS]](
+// CHECK:             builtin "fmul_FPIEEE32"
+// CHECK:             builtin "fmul_FPIEEE32"
+// CHECK:             store %[[#]] to %[[#YIELD]]
+// CHECK:             end_apply %[[#TOKEN]] as $()
+// CHECK:           } // end sil function
+
+// CHECK:           {{^}}// specialized pullback of mutateSelected(_:_:_:)
+// CHECK-LABEL:     {{^}}sil private @$s3src14mutateSelectedyS2f_S2btFTJpSUUpSr00170_41$s3src14mutateSelectedyS2f_S2btFTJrSUUpSr$s3src049_AD__$s3src14mutateSelectedyS2f_S2btF_bb3__Pred__A52_0_wrt_0_spec_bb1_1_4ee1cd5cf7f86683b710b34bd102ed65OD_FdCICewnfteTf1nb_nTf4ng_n :
+// CHECK:             %[[#ACCESS:]] = convert_function %[[#]] to $@yield_once @callee_guaranteed (@inout Pair.TangentVector) -> @yields @inout Float
+// CHECK-NEXT:        (%[[#YIELD:]], %[[#TOKEN:]]) = begin_apply %[[#ACCESS]](
+// CHECK:             builtin "fmul_FPIEEE32"
+// CHECK:             builtin "fmul_FPIEEE32"
+// CHECK:             store %[[#]] to %[[#YIELD]]
+// CHECK:             end_apply %[[#TOKEN]] as $()
+// CHECK:           } // end sil function

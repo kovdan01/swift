@@ -1329,35 +1329,84 @@ private func screenVJPForBTESpecialization(_ vjp: Function) -> Bool {
 
 private typealias PayloadField = (index: Int, value: Value)
 
+// Phi simplification can move a tuple projection to the incoming edge of a branch.
+private struct PullbackPayloadSource {
+  let type: Type
+  let element: EnumCase
+  let forwardedData: UncheckedEnumDataInst?
+  let projection: (index: Int, instruction: Instruction)?
+
+  init?(
+    of enumValue: Value, caseIndex: Int, in vjp: Function,
+    forwardedData: UncheckedEnumDataInst? = nil, projection: (Int, Instruction)? = nil
+  ) {
+    type = remapType(type: enumValue.type, function: vjp)
+    guard let element = type.getEnumCases(in: vjp)?[caseIndex], element.payload?.isTuple == true else { return nil }
+    self.element = element
+    self.forwardedData = forwardedData
+    self.projection = projection
+  }
+
+  init?(to argument: Argument, from predecessor: BasicBlock, in vjp: Function) {
+    switch predecessor.terminator {
+    case let dispatch as SwitchEnumInst:
+      guard dispatch.enumOp.type.isBranchTracingEnum(in: vjp),
+            let index = dispatch.getUniqueCase(forSuccessor: argument.parentBlock) else { return nil }
+      self.init(of: dispatch.enumOp, caseIndex: index, in: vjp)
+    case let branch as BranchInst:
+      let operand = branch.operands[argument.index]
+      let value = operand.value
+      guard value.uses.singleUse == operand else { return nil }
+
+      let tupleUse: Operand
+      let projection: (Int, Instruction)?
+      if let extract = value as? TupleExtractInst {
+        guard extract.tuple.type.isTrivial(in: extract.parentFunction) else { return nil }
+        tupleUse = extract.operand
+        projection = (extract.fieldIndex, extract)
+      } else if let result = value as? MultipleValueInstructionResult,
+                let destructure = result.definingInstruction as? DestructureTupleInst {
+        guard destructure.results.allSatisfy({ $0 == result || $0.uses.isEmpty }) else { return nil }
+        tupleUse = destructure.operand
+        projection = (result.index, destructure)
+      } else {
+        tupleUse = operand
+        projection = nil
+      }
+      guard let data = tupleUse.value as? UncheckedEnumDataInst, data.uses.singleUse == tupleUse,
+            data.enum.type.isBranchTracingEnum(in: vjp) else { return nil }
+      self.init(of: data.enum, caseIndex: data.caseIndex, in: vjp, forwardedData: data, projection: projection)
+    default:
+      return nil
+    }
+  }
+}
+
 private struct PullbackPayload {
   let value: Value
-  // The enum type is mapped into the VJP for specialization lookups.
-  let enumType: Type
-  let enumCase: EnumCase
+  let incomingCases: [PullbackPayloadSource]
+  var projectedFieldIndex: Int? { incomingCases[0].projection?.index }
   var closureInfos = [ClosureInBTE]()
   // Original tuple projections to rebuild with the specialized payload type.
   private var projections = [Instruction]()
 
-  private init?(_ value: Value, enumValue: Value, caseIndex: Int, vjp: Function) {
-    let type = remapType(type: enumValue.type, function: vjp)
-    guard let element = type.getEnumCases(in: vjp)?[caseIndex], element.payload?.isTuple == true
-    else { return nil }
-    self.value = value
-    self.enumType = type
-    self.enumCase = element
-  }
-
   init?(_ argument: Argument, vjp: Function) {
-    guard !argument.isReborrow,
-          let dispatch = argument.parentBlock.singlePredecessor?.terminator as? SwitchEnumInst,
-          dispatch.enumOp.type.isBranchTracingEnum(in: vjp),
-          let index = dispatch.getUniqueCase(forSuccessor: argument.parentBlock)
-    else { return nil }
-    self.init(argument, enumValue: dispatch.enumOp, caseIndex: index, vjp: vjp)
+    guard !argument.isReborrow else { return nil }
+    var sources = [PullbackPayloadSource]()
+    for predecessor in argument.parentBlock.predecessors {
+      guard let source = PullbackPayloadSource(to: argument, from: predecessor, in: vjp),
+            sources.isEmpty || sources[0].projection?.index == source.projection?.index else { return nil }
+      sources.append(source)
+    }
+    guard !sources.isEmpty else { return nil }
+    value = argument
+    incomingCases = sources
   }
 
   init?(_ data: UncheckedEnumDataInst, vjp: Function) {
-    self.init(data, enumValue: data.enum, caseIndex: data.caseIndex, vjp: vjp)
+    guard let source = PullbackPayloadSource(of: data.enum, caseIndex: data.caseIndex, in: vjp) else { return nil }
+    value = data
+    incomingCases = [source]
   }
 }
 
@@ -1372,7 +1421,7 @@ private extension PullbackPayload {
     if let info = closureInfos.first(where: { $0.indexInPayload == index }) {
       return .storedClosure(info)
     }
-    if index == 0 && enumCase.payload!.tupleElements[0].isBranchTracingEnum(in: vjp) {
+    if index == 0 && incomingCases[0].element.payload!.tupleElements[0].isBranchTracingEnum(in: vjp) {
       return .predecessor
     }
     return .unchanged
@@ -1386,6 +1435,9 @@ private extension PullbackPayload {
   }
 
   mutating func collectProjectedFields() -> [PayloadField]? {
+    if let projectedFieldIndex {
+      return [(projectedFieldIndex, value)]
+    }
     if let destructure = value.uses.singleUse?.instruction as? DestructureTupleInst {
       // There is nothing to retype in an empty tuple.
       guard !destructure.results.isEmpty else { return [] }
@@ -1405,10 +1457,15 @@ private extension PullbackPayload {
     in vjp: Function, closuresByCase: [BTECaseKey: [ClosureInBTE]],
     rejectedRoots: inout Set<SingleValueInstruction>, visitPredecessorUse: (Value) -> Bool
   ) -> Bool {
-    let key = BTECaseKey(type: enumType, index: enumCase.index)
-    closureInfos = closuresByCase[key] ?? []
+    let incoming = incomingCases.map { enumCase in
+      let closures = closuresByCase[BTECaseKey(type: enumCase.type, index: enumCase.element.index)] ?? []
+      guard let index = projectedFieldIndex else { return closures }
+      return closures.filter { $0.indexInPayload == index }
+    }
+    closureInfos = mergeClosureFields(incoming, rejectingRootsInto: &rejectedRoots)
     guard let fields = collectProjectedFields() else { return false }
-    // Retype projected fields only if their uses stay local.
+    // Forwarded projections must be matched at their receiving phi. Other local
+    // payloads can be rewritten here only if their projections stay local.
     if value is UncheckedEnumDataInst,
        fields.contains(where: { $0.value.uses.users.contains(where: { $0 is BranchInst }) }) { return false }
     for (index, field) in fields {
@@ -1447,8 +1504,15 @@ private extension PullbackPayload {
 
     if let original = value as? Argument {
       let arg = cloner.getClonedValue(of: original) as! Argument
-      _ = arg.parentBlock.replacePhiArgumentAndReplaceAllUses(
-        at: arg.index, type: payloadType, ownership: arg.ownership, context)
+      let type = projectedFieldIndex.map { payloadType.tupleElements[$0] } ?? payloadType
+      let new = arg.parentBlock.replacePhiArgumentAndReplaceAllUses(
+        at: arg.index, type: type, ownership: arg.ownership, context)
+      if let projectedFieldIndex {
+        for edge in incomingCases {
+          _ = retype(edge.projection!.instruction)
+        }
+        return [(projectedFieldIndex, new)]
+      }
     }
     return projections.flatMap { Self.fields(of: retype($0)) }
   }
@@ -2296,8 +2360,16 @@ private func analyzePullbackPayloadArguments(
   closuresByCase: [BTECaseKey: [ClosureInBTE]],
   rejectedRoots: inout Set<SingleValueInstruction>
 ) -> [PullbackPayload]? {
-  var pending = ArraySlice(allPayloadArguments.filter { bteTypes.contains($0.enumType) })
-  let wholePayloadBlocks = Set(pending.map { $0.value.parentBlock })
+  var pending: ArraySlice<PullbackPayload> = []
+  for payloadArgument in allPayloadArguments {
+    let selectedCases = payloadArgument.incomingCases.filter { bteTypes.contains($0.type) }
+    if selectedCases.isEmpty { continue }
+    // A phi cannot mix a changed payload with a payload from an unchanged nested enum.
+    guard selectedCases.count == payloadArgument.incomingCases.count else { return nil }
+    pending.append(payloadArgument)
+  }
+  let forwardedEnumData = Set(pending.flatMap { $0.incomingCases.compactMap(\.forwardedData) })
+  let wholePayloadBlocks = Set(pending.lazy.filter { $0.projectedFieldIndex == nil }.map { $0.value.parentBlock })
   // A known enum case can be projected in place, including from the entry
   // argument. Validate these payloads in the same order as their sources.
   func visitPredecessorUse(_ value: Value) -> Bool {
@@ -2306,7 +2378,7 @@ private func analyzePullbackPayloadArguments(
     case nil, is DestroyValueInst, is SwitchEnumInst:
       return true
     case let data as UncheckedEnumDataInst:
-      if data.uses.isEmpty { return true }
+      if data.uses.isEmpty || forwardedEnumData.contains(data) { return true }
       guard let payload = PullbackPayload(data, vjp: vjp) else { return false }
       pending.append(payload)
       return true
@@ -2412,9 +2484,10 @@ private func cloneAndSpecializePullbackAgainstBTE(
   let target = cloner.targetFunction
   for originalBlock in plan.blockOrder {
     for payloadArgument in payloadArgumentsByBlock[originalBlock] ?? [] {
-      guard let enumCase = payloadArgument.enumCase.specialized(
-        of: payloadArgument.enumType, using: plan.specializedBTEDict, in: target)
-      else { continue }
+      // The first incoming case can retain its original type.
+      guard let enumCase = payloadArgument.incomingCases.lazy.compactMap({
+        $0.element.specialized(of: $0.type, using: plan.specializedBTEDict, in: target)
+      }).first else { continue }
       let fields = payloadArgument.specializedFields(payloadType: enumCase.payload!, using: &cloner)
       for (index, value) in fields {
         switch payloadArgument.kind(ofField: index, in: vjp) {
