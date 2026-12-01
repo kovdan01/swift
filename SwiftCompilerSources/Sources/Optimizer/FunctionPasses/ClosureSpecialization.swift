@@ -1556,7 +1556,7 @@ private func eraseDeadSpecializedClosures(
   for info in closuresInBTE {
     for closure in ([info.closure] + info.adapters).reversed()
     where !closure.isDeleted && closure.uses.ignoreDebugUses.isEmpty {
-      context.erase(instruction: closure)
+      eraseDeadBTEClosure(closure, context)
     }
   }
 }
@@ -1634,6 +1634,31 @@ private func extractTupleElements(
   }
 }
 
+private extension PartialApplyInst {
+  func captureValueForBTE(_ operand: Operand) -> Value? {
+    let value = operand.value
+    // A mutable capture's SIL box cannot be stored in an AST enum payload.
+    guard !value.type.isBox else { return nil }
+    guard value.type.isAddress else { return value }
+
+    // Only this partial_apply may take the value from the initialized stack slot.
+    guard convention(of: operand) == .indirectInGuaranteed,
+          let slot = value as? AllocStackInst, slot.uses.dropFirst(3).isEmpty,
+          let store = slot.uses.singleUser(ofType: StoreInst.self), case .initialize = store.storeOwnership,
+          slot.uses.singleUser(ofType: PartialApplyInst.self) == self,
+          slot.uses.singleUser(ofType: DeallocStackInst.self) != nil else { return nil }
+    return store.source
+  }
+}
+
+private func eraseDeadBTEClosure(_ closure: SingleValueInstruction, _ context: FunctionPassContext) {
+  let slots: [AllocStackInst] = (closure as? PartialApplyInst)?.arguments.compactMap { $0 as? AllocStackInst } ?? []
+  context.erase(instruction: closure)
+  for slot in slots {
+    context.erase(instructionIncludingAllUsers: slot)
+  }
+}
+
 private func cloneStoredClosure(
   _ closureInfo: ClosureInBTE, withCaptures captureValues: [Value], before apply: ApplyInst, _ context: FunctionPassContext
 ) -> [Value] {
@@ -1641,21 +1666,29 @@ private func cloneStoredClosure(
   var cloner = SIL.Cloner(cloneBefore: apply, substitutions: apply.parentFunction.forwardingSubstitutionMap, context)
   defer { cloner.deinitialize() }
 
+  let builder = Builder(before: apply, context)
+  var arguments = captureValues
   if let root = closureInfo.closure as? PartialApplyInst {
     for (index, original) in root.arguments.enumerated() {
+      if original.type.isAddress {
+        let slot = builder.createAllocStack(captureValues[index].type)
+        builder.createStore(source: captureValues[index], destination: slot, ownership: .initialize)
+        arguments[index] = slot
+      }
       // Leave function references available as direct callees in the adapter chain.
       if !(original is FunctionRefInst), !cloner.isCloned(value: original) {
-        cloner.recordFoldedValue(original, mappedTo: captureValues[index])
+        cloner.recordFoldedValue(original, mappedTo: arguments[index])
       }
     }
   }
   let clonedClosures = closures.map { cloner.cloneRecursively(value: $0) }
   if let clonedRoot = clonedClosures.first as? PartialApplyInst {
     // One source value may occupy several independently owned fields in the new payload.
-    for (operand, capture) in zip(clonedRoot.argumentOperands, captureValues) where operand.value != capture {
+    for (operand, capture) in zip(clonedRoot.argumentOperands, arguments) where operand.value != capture {
       operand.set(to: capture, context)
     }
   }
+  for case let slot as AllocStackInst in arguments.reversed() { builder.createDeallocStack(slot) }
   return clonedClosures
 }
 
@@ -2011,7 +2044,7 @@ private func getBTEPayloadArgOfPbBBInfo(_ bb: BasicBlock, vjp: Function)
 extension ClosureInBTE {
   var capturedArgs : [Value] {
     guard let partialApply = closure as? PartialApplyInst else { return [] }
-    return Array(partialApply.arguments)
+    return partialApply.argumentOperands.map { partialApply.captureValueForBTE($0)! }
   }
 }
 
@@ -2024,7 +2057,7 @@ private extension Instruction {
     where pai.callee is FunctionRefInst:
       // The pullback cannot reconstruct the VJP's opened type metadata and witnesses.
       guard !pai.substitutionMap.replacementTypes.contains(where: { $0.hasExistentialArchetype }),
-            pai.arguments.allSatisfy({ !$0.type.isAddress && !$0.type.isBox }) else { return nil }
+            pai.argumentOperands.allSatisfy({ pai.captureValueForBTE($0) != nil }) else { return nil }
       return pai
     default:
       return nil
