@@ -760,10 +760,13 @@ public:
       hasFixedLocation(true),
       fixedLocation(ArtificialUnreachableLocation(), nullptr) {}
 
-  BridgedClonerImpl(SILInstruction *insertionPoint, SILDebugLocation loc)
+  BridgedClonerImpl(SILInstruction *insertionPoint, SILDebugLocation loc,
+                    SubstitutionMap substitutions)
     : SILCloner<BridgedClonerImpl>(*insertionPoint->getFunction()),
       hasFixedLocation(true),
       fixedLocation(loc) {
+    if (!substitutions.empty())
+      Functor.SubsMap = substitutions;
     Builder.setInsertionPoint(insertionPoint);
   }
 
@@ -862,8 +865,8 @@ BridgedCloner::BridgedCloner(BridgedGlobalVar var, BridgedContext context)
 }
 
 BridgedCloner::BridgedCloner(BridgedInstruction inst, BridgedLocation loc,
-                             BridgedContext context)
-    : cloner(new BridgedClonerImpl(inst.unbridged(), loc.getLoc())) {
+                             BridgedSubstitutionMap substitutions, BridgedContext context)
+    : cloner(new BridgedClonerImpl(inst.unbridged(), loc.getLoc(), substitutions.unbridged())) {
   context.context->notifyNewCloner();
 }
 

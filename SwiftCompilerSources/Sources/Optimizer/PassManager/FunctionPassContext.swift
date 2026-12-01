@@ -211,6 +211,14 @@ struct FunctionPassContext : MutatingContext {
     String(taking: bridgedPassContext.mangleWithChangedRepresentation(original.bridged))
   }
 
+  func getOrCreateSynthesizedFileContext(for sourceFile: SourceFile) -> DeclContext {
+    UnknownDeclContext(bridged: BridgedPassContext.getOrCreateSynthesizedFileContext(sourceFile))
+  }
+
+  func lookupUniqueModuleValue(_ name: String) -> Decl? {
+    name._withBridgedStringRef { bridgedPassContext.lookupUniqueModuleValue($0).decl }
+  }
+
   /// Makes sure that the lifetime of `value` ends at all control flow paths, even in dead-end blocks.
   /// Inserts destroys in dead-end blocks if those are missing.
   func completeLifetime(of value: Value) {

@@ -1703,6 +1703,8 @@ struct BridgedContext {
   BRIDGED_INLINE bool moduleIsSerialized() const;
   BRIDGED_INLINE bool usesOpaqueValues() const;
   SWIFT_IMPORT_UNSAFE BRIDGED_INLINE BridgedDeclObj getCurrentModuleContext() const;
+  SWIFT_IMPORT_UNSAFE BRIDGED_INLINE BridgedNullableSourceFile
+  getParentSourceFileOfAssociatedContext() const;
   SWIFT_IMPORT_UNSAFE BRIDGED_INLINE OptionalBridgedFunction lookupFunction(BridgedStringRef name) const;
   SWIFT_IMPORT_UNSAFE BRIDGED_INLINE OptionalBridgedVTable lookupVTable(BridgedDeclObj classDecl) const;
   SWIFT_IMPORT_UNSAFE BRIDGED_INLINE OptionalBridgedVTable lookupSpecializedVTable(BridgedType classType) const;
@@ -1802,7 +1804,8 @@ struct BridgedCloner {
   swift::BridgedClonerImpl * _Nonnull cloner;
 
   BridgedCloner(BridgedGlobalVar var, BridgedContext context);
-  BridgedCloner(BridgedInstruction inst, BridgedLocation loc, BridgedContext context);
+  BridgedCloner(BridgedInstruction inst, BridgedLocation loc,
+                BridgedSubstitutionMap substitutions, BridgedContext context);
   BridgedCloner(BridgedFunction emptyFunction, BridgedContext context);
   /// Clones instructions one at a time within `function`, remapping only the
   /// local archetypes registered via `registerLocalArchetypeRemapping`.
