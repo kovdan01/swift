@@ -1580,7 +1580,7 @@ private func specializeBTEValuesInVJP(
         let previous = payloadTypes.updateValue(newPayloadType, forKey: tuple)
         assert(previous == nil || previous == newPayloadType, "shared payloads must agree on their layout")
       } else {
-        assert(payload.type.isVoid && newPayloadType.isVoid)
+        assert(payload.type == newPayloadType)
       }
       // Preserve the original payload's forwarding ownership while changing the enum declaration.
       let builder = Builder(before: constructor, context)
@@ -2231,8 +2231,8 @@ private extension EnumCase {
   }
 }
 
-private func validateVJPBranchTracingEnumUses(
-  paiOfPullback: PartialApplyInst, bteTypes: Set<Type>, payloads: Set<TupleInst>, rootTuple: TupleInst?
+func validateVJPBranchTracingEnumUses(
+  paiOfPullback: PartialApplyInst, bteTypes: Set<Type>, payloads: Set<TupleInst>
 ) -> Bool {
   let vjp = paiOfPullback.parentFunction
   func isSelected(_ value: Value) -> Bool {
@@ -2245,7 +2245,7 @@ private func validateVJPBranchTracingEnumUses(
       case is BranchInst, is CondBranchInst, is DebugValueInst:
         return true
       case let tuple as TupleInst:
-        return tuple == rootTuple || payloads.contains(tuple)
+        return payloads.contains(tuple)
       default:
         return use.instruction == paiOfPullback
       }
@@ -2254,6 +2254,7 @@ private func validateVJPBranchTracingEnumUses(
   for block in vjp.blocks {
     for argument in block.arguments where isSelected(argument) {
       guard let phi = Phi(argument),
+            phi.predecessors.allSatisfy({ $0.terminator is BranchInst }),
             phi.incomingOperands.allSatisfy({ $0.value is Argument || $0.value is EnumInst }),
             hasSupportedUses(argument) else { return false }
     }
@@ -2274,13 +2275,13 @@ struct BTECaseKey: Hashable {
 
 // Keep one entry per enum constructor so that shared payloads can be checked
 // against every case that consumes them.
-private func findPayloadConsumers(in vjp: Function, bteTypes: Set<Type>) -> [TupleInst: [BTECaseKey]]? {
+func findPayloadConsumers(in vjp: Function, bteTypes: Set<Type>) -> [TupleInst: [BTECaseKey]]? {
   var consumers = [TupleInst: [BTECaseKey]]()
   for case let constructor as EnumInst in vjp.instructions where constructor.type.isBranchTracingEnum(in: vjp) {
     let type = remapType(type: constructor.type, function: vjp)
     guard bteTypes.contains(type) else { continue }
     guard let payload = constructor.payload else { return nil }
-    if payload.type.isVoid { continue }
+    if !payload.type.isTuple || payload.type.isVoid { continue }
     guard let tuple = payload as? TupleInst else { return nil }
     consumers[tuple, default: []].append(BTECaseKey(type: type, index: constructor.caseIndex))
   }
@@ -2334,17 +2335,11 @@ private func addFoldedThrowingCases(
   return true
 }
 
-private struct AutoDiffSpecializationInfo {
+private struct BTEPullbackCapture {
   let pullback: Function
-  let closuresInBTE: [ClosureInBTE]
-  private let vjp: Function
-  private let bteSpecializationQueue: [Type]
-  private let fieldsByCase: [BTECaseKey: [ClosureInBTE]]
   let paiOfPullback: PartialApplyInst
   let bteArgument: FunctionArgument?
   let contextRoot: BTEContextRoot?
-  // Enum synthesis can proceed even when the pullback uses cannot be rewritten.
-  let payloadArguments: [PullbackPayload]?
 
   init?(vjp: Function) {
     guard let pai = getPartialApplyOfPullbackInExitVJPBB(vjp: vjp),
@@ -2356,19 +2351,43 @@ private struct AutoDiffSpecializationInfo {
           arguments.allSatisfy({ $0.type.isTrivial(in: pullback) || $0.ownership == .owned }) else { return nil }
     self.paiOfPullback = pai
     self.bteArgument = arguments.first as? FunctionArgument
-    self.vjp = vjp
     self.pullback = pullback
     self.contextRoot = arguments.isEmpty ? BTEContextRoot(in: vjp, capture: pai, pullback: pullback) : nil
-    let root = contextRoot?.loadedBTE ?? arguments.first
+  }
+}
+
+private struct AutoDiffSpecializationInfo {
+  let pullback: Function
+  let closuresInBTE: [ClosureInBTE]
+  private let vjp: Function
+  private let bteSpecializationQueue: [Type]
+  private let fieldsByCase: [BTECaseKey: [ClosureInBTE]]
+  // Enum synthesis can proceed even when the pullback uses cannot be rewritten.
+  let payloadArguments: [PullbackPayload]?
+
+  init?(vjp: Function) {
+    guard let capture = BTEPullbackCapture(vjp: vjp) else { return nil }
+    let records = capture.contextRoot?.simpleLoopRecords(in: vjp, pullback: capture.pullback) ?? []
+    self.init(vjp: vjp, capture: capture, loopRecords: records)
+  }
+
+  init?(vjp: Function, capture: BTEPullbackCapture, loopRecords: [BTELoopRecord]) {
+    self.vjp = vjp
+    let pullback = capture.pullback
+    self.pullback = pullback
+    let root = capture.contextRoot?.loadedBTE ?? capture.bteArgument
     let type = root.map { remapType(type: $0.type, function: vjp) }
     guard let queue = getBranchTracingEnumSpecializationQueue(
-      topBTEType: type, in: vjp, stopAtIndirectCases: contextRoot != nil) else { return nil }
+      topBTEType: type, in: vjp, stopAtIndirectCases: capture.contextRoot != nil, loopHeaders: loopRecords.map(\.bteType)
+    ) else { return nil }
     self.bteSpecializationQueue = queue
     let bteTypes = Set(queue)
-    guard let consumers = findPayloadConsumers(in: vjp, bteTypes: bteTypes),
-          validateVJPBranchTracingEnumUses(paiOfPullback: pai, bteTypes: bteTypes,
-                                           payloads: Set(consumers.keys), rootTuple: contextRoot?.storedTuple),
-          let closures = findClosuresInBTE(paiOfPullback: pai, bteTypes: bteTypes) else { return nil }
+    guard let consumers = findPayloadConsumers(in: vjp, bteTypes: bteTypes) else { return nil }
+    var payloadsInVJP = Set(consumers.keys)
+    if let tuple = capture.contextRoot?.storedTuple { payloadsInVJP.insert(tuple) }
+    for record in loopRecords { payloadsInVJP.formUnion(record.storedTuples) }
+    guard validateVJPBranchTracingEnumUses(paiOfPullback: capture.paiOfPullback, bteTypes: bteTypes, payloads: payloadsInVJP),
+          let closures = findClosuresInBTE(paiOfPullback: capture.paiOfPullback, bteTypes: bteTypes) else { return nil }
 
     // Every producer and consumer must agree before a closure can be removed.
     var rejectedRoots = Set<SingleValueInstruction>()
@@ -2380,7 +2399,7 @@ private struct AutoDiffSpecializationInfo {
       let arguments = pullback.blocks.flatMap { $0.arguments.compactMap { PullbackPayload($0, vjp: vjp) } }
       guard addFoldedThrowingCases(to: &fields, from: arguments, bteTypes: bteTypes) else { return nil }
       payloads = analyzePullbackPayloadArguments(
-        arguments, in: pullback, entryBTE: root, vjp: vjp,
+        arguments, in: pullback, entryBTE: root, loopRecords: loopRecords, vjp: vjp,
         bteTypes: bteTypes, closuresByCase: fields, rejectedRoots: &rejectedRoots)
     }
 
@@ -2405,6 +2424,7 @@ private struct BTESpecializationPlan {
   let vjp: Function
   let pullback: Function
   let contextRoot: BTEContextRoot?
+  let loopRecords: [BTELoopRecord]
   let bteArgument: FunctionArgument?
   let specializedBTEType: Type
   let blockOrder: [BasicBlock]
@@ -2413,13 +2433,16 @@ private struct BTESpecializationPlan {
 }
 
 private func predecessorFirstBlockOrder(
-  of pullback: Function, requiredBlocks: Set<BasicBlock>?, _ context: FunctionPassContext
+  of pullback: Function, requiredBlocks: Set<BasicBlock>?, loopRecords: [BTELoopRecord], _ context: FunctionPassContext
 ) -> [BasicBlock]? {
   // The traversal needs scratch storage for the existing pullback's blocks.
   let order = context.buildSpecializedFunction(specializedFunction: pullback) { pullback, pullbackContext in
     pullback.postOrderBlocks(pullbackContext).reversed()
   }
-  var visited = Set<BasicBlock>()
+  // Both incoming values of each verified loop header will already have the
+  // new record type. Its other arguments must not need payload rewrites.
+  var visited = Set(loopRecords.map { $0.pullbackArgument.parentBlock })
+  if let requiredBlocks, !requiredBlocks.isDisjoint(with: visited) { return nil }
   for block in order {
     if block.predecessors.allSatisfy(visited.contains) { visited.insert(block) }
   }
@@ -2451,7 +2474,8 @@ private func mergeClosureFields(
 }
 
 private func analyzePullbackPayloadArguments(
-  _ allPayloadArguments: [PullbackPayload], in pullback: Function, entryBTE: Value?, vjp: Function, bteTypes: Set<Type>,
+  _ allPayloadArguments: [PullbackPayload], in pullback: Function, entryBTE: Value?, loopRecords: [BTELoopRecord],
+  vjp: Function, bteTypes: Set<Type>,
   closuresByCase: [BTECaseKey: [ClosureInBTE]],
   rejectedRoots: inout Set<SingleValueInstruction>
 ) -> [PullbackPayload]? {
@@ -2464,7 +2488,10 @@ private func analyzePullbackPayloadArguments(
     pending.append(payloadArgument)
   }
   let forwardedEnumData = Set(pending.flatMap { $0.incomingCases.compactMap(\.forwardedData) })
+  // The other case of a loop header passes an unchanged raw pointer to the
+  // verified body-record reader, so it has no tuple payload to rewrite.
   let wholePayloadBlocks = Set(pending.lazy.filter { $0.projectedFieldIndex == nil }.map { $0.value.parentBlock })
+    .union(loopRecords.map(\.rawPayloadBlock))
   // A known enum case can be projected in place, including from the entry
   // argument. Validate these payloads in the same order as their sources.
   func visitPredecessorUse(_ value: Value) -> Bool {
@@ -2504,41 +2531,61 @@ private func analyzePullbackPayloadArguments(
 }
 
 private func specializeAgainstBTE(in vjp: Function, context: FunctionPassContext) {
-  guard let analysis = AutoDiffSpecializationInfo(vjp: vjp),
-        !analysis.closuresInBTE.isEmpty,
-        let payloadArguments = analysis.payloadArguments else { return }
-  let root = analysis.contextRoot
-  let pai = analysis.paiOfPullback
-  let capture = getBTECapture(in: pai)
-  let requiredBlocks = root == nil ? nil : Set(payloadArguments.map { $0.value.parentBlock })
-  guard let captureIndex = root?.captureIndex ?? capture.flatMap({ pai.calleeArgumentIndex(of: $0) }),
-        let rootType = root?.bteType ?? analysis.bteArgument?.type,
-        let blockOrder = predecessorFirstBlockOrder(of: analysis.pullback, requiredBlocks: requiredBlocks, context)
-  else { return }
+  guard let capture = BTEPullbackCapture(vjp: vjp) else { return }
+  if let records = capture.contextRoot?.simpleLoopRecords(in: vjp, pullback: capture.pullback),
+     !records.isEmpty, specializeAgainstBTE(in: vjp, capture: capture, loopRecords: records, context) { return }
+  // An unsupported interior use must not prevent specialization of the exit BTE.
+  _ = specializeAgainstBTE(in: vjp, capture: capture, loopRecords: [], context)
+}
 
-  if root == nil && blockOrder.count == 1 && !(analysis.pullback.entryBlock.terminator is ReturnInst) { return }
+private func specializeAgainstBTE(
+  in vjp: Function, capture: BTEPullbackCapture, loopRecords: [BTELoopRecord], _ context: FunctionPassContext
+) -> Bool {
+  guard let analysis = AutoDiffSpecializationInfo(vjp: vjp, capture: capture, loopRecords: loopRecords),
+        !analysis.closuresInBTE.isEmpty,
+        let payloadArguments = analysis.payloadArguments else { return false }
+  let root = capture.contextRoot
+  let pai = capture.paiOfPullback
+  let requiredBlocks = root == nil ? nil : Set(payloadArguments.map { $0.value.parentBlock })
+  guard let captureIndex = root?.captureIndex ?? getBTECapture(in: pai).flatMap({ pai.calleeArgumentIndex(of: $0) }),
+        let rootType = root?.bteType ?? capture.bteArgument?.type,
+        let blockOrder = predecessorFirstBlockOrder(of: analysis.pullback, requiredBlocks: requiredBlocks,
+                                                    loopRecords: loopRecords, context)
+  else { return false }
+
+  if root == nil && blockOrder.count == 1 && !(analysis.pullback.entryBlock.terminator is ReturnInst) { return false }
 
   let enumDict = analysis.specializeEnums(context)
-  guard let specializedType = enumDict[remapType(type: rootType, function: vjp)] else { return }
+  let specializedRoot = enumDict[remapType(type: rootType, function: vjp)]
+  let headers = loopRecords.compactMap { enumDict[$0.bteType] }
+  guard specializedRoot != nil || !headers.isEmpty else { return false }
+  let specializedType = specializedRoot ?? rootType
+  // The exit enum does not encode record types across raw-pointer edges.
+  let schema = headers.isEmpty ? specializedType : context.getTupleType(
+    elements: ([specializedType] + headers).map(\.rawType)).canonical.loweredType(in: vjp)
   let specializedPullbackName = context.mangle(
-    withSpecializedBranchTracingEnum: specializedType, argIdx: captureIndex,
+    withSpecializedBranchTracingEnum: schema, argIdx: captureIndex,
     in: vjp, from: analysis.pullback)
   let plan = BTESpecializationPlan(
     vjp: vjp, pullback: analysis.pullback, contextRoot: root,
-    bteArgument: analysis.bteArgument, specializedBTEType: specializedType,
+    loopRecords: loopRecords, bteArgument: capture.bteArgument, specializedBTEType: specializedType,
     blockOrder: blockOrder, payloadArguments: payloadArguments, specializedBTEDict: enumDict)
   let specializedPullback = getOrCreatePullbackSpecializedAgainstBTE(named: specializedPullbackName, plan: plan, context)
 
   // Retype predecessor values before rebuilding the tuples that store them.
   let payloadTypes = specializeBTEValuesInVJP(vjp, enumDict: enumDict, context: context)
 
-  root?.rewriteStore(with: specializedType, context)
+  if let specializedRoot { root?.rewriteStore(with: specializedRoot, context) }
+  for record in loopRecords {
+    if let type = enumDict[record.bteType] { record.rewriteStores(with: type, context) }
+  }
   pai.replace(withCallTo: specializedPullback, arguments: Array(pai.arguments), context)
 
   rewritePayloadTuplesInVJP(
     vjp: vjp, payloadTypes: payloadTypes,
     closureInfos: analysis.closuresInBTE, context: context)
   eraseDeadSpecializedClosures(from: analysis.closuresInBTE, context: context)
+  return true
 }
 
 private func getOrCreatePullbackSpecializedAgainstBTE(
@@ -2576,9 +2623,23 @@ private func cloneAndSpecializePullbackAgainstBTE(
 ) {
   // Clone with the original types so the cloner preserves ownership.
   cloner.cloneFunctionBody(from: plan.pullback)
-  let root = plan.contextRoot?.rewriteLoad(with: plan.specializedBTEType, using: &cloner)
-    ?? specializeEntryBTEArgument(using: &cloner, plan: plan)
-  rewritePredecessorUse(root, cloner.context)
+  if let root = plan.contextRoot {
+    if let type = plan.specializedBTEDict[remapType(type: root.bteType, function: plan.vjp)] {
+      rewritePredecessorUse(root.rewriteLoad(with: type, using: &cloner), cloner.context)
+    }
+  } else {
+    rewritePredecessorUse(specializeEntryBTEArgument(using: &cloner, plan: plan), cloner.context)
+  }
+
+  for record in plan.loopRecords {
+    guard let type = plan.specializedBTEDict[record.bteType] else { continue }
+    record.rewriteLoads(with: type, using: &cloner)
+    let arg = cloner.getClonedValue(of: record.pullbackArgument) as! Argument
+    let newType = remapType(type: type, function: cloner.targetFunction)
+    let phi = arg.parentBlock.replacePhiArgumentAndReplaceAllUses(
+      at: arg.index, type: newType, ownership: arg.ownership, cloner.context)
+    rewritePredecessorUse(phi, cloner.context)
+  }
 
   let payloadArgumentsByBlock = Dictionary(grouping: plan.payloadArguments) { $0.value.parentBlock }
   let vjp = plan.vjp

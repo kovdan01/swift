@@ -8,6 +8,7 @@ import _Differentiation
 
 // CHECK-LABEL: sil @$s9LoopCases12loopBranchesyS2f_SiS2btFTJrSUUUpSr :
 // CHECK:       metatype $@thick (predecessor: [[EXIT:_AD__[^ ,]*_spec_[^ ,)]+]]).Type
+// CHECK:       enum $_AD__{{[^ ,]+}}_bb3__Pred__src_0_wrt_0,
 // CHECK:       metatype $@thick (predecessor: {{_AD__[^,]+}}, (Float) -> (Float, Float)).Type
 // CHECK:       function_ref specialized pullback of loopBranches
 // CHECK-LABEL: // specialized pullback of loopBranches
@@ -70,6 +71,44 @@ public func nestedBranches(_ x: Float, _ outer: Int, _ inner: Int, _ before: Boo
   return after ? y * y : y + y
 }
 
+// For each loop the first header holds the preceding branch BTE, and subsequent
+// headers hold a raw pointer back to the body. The body's callback stays indirect.
+// CHECK-LABEL: // reverse-mode derivative of sequential
+// CHECK:       metatype $@thick (predecessor: [[EXIT3:_AD__[^ ,]*_spec_[^ ,)]+]]).Type
+// CHECK:       metatype $@thick (predecessor: [[HEADER1:_AD__[^ ,]*_bb4__[^ ,]*_spec_[^ ,)]+]]).Type
+// CHECK:       metatype $@thick (predecessor: [[HEADER2:_AD__[^ ,]*_bb10__[^ ,]*_spec_[^ ,)]+]]).Type
+// CHECK-LABEL: // specialized pullback of sequential
+// CHECK:       pointer_to_address {{.*}} to [strict] $*(predecessor: [[EXIT3]])
+// CHECK:       switch_enum {{.*}}case #[[HEADER2]].
+// CHECK:       switch_enum {{.*}}case #[[HEADER1]].
+@differentiable(reverse, wrt: x)
+@inline(never)
+public func sequential(_ x: Float, _ n: Int, _ m: Int, _ a: Bool, _ b: Bool, _ c: Bool) -> Float {
+  var y = a ? x * x : x + x
+  for _ in 0..<n { y *= x }
+  y = b ? y * y : y + y
+  for _ in 0..<m { y *= x }
+  return c ? y * y : y + y
+}
+
+func checkSequential(_ x: Float) {
+  for (n, m) in [(0, 0), (0, 2), (3, 0), (1, 2)] {
+    for flags in 0..<8 {
+      let a = flags & 1 != 0, b = flags & 2 != 0, c = flags & 4 != 0
+      var y = a ? x * x : x + x
+      var dy = a ? 2 * x : 2
+      for _ in 0..<n { dy = dy * x + y; y *= x }
+      dy *= b ? 2 * y : 2
+      y = b ? y * y : y + y
+      for _ in 0..<m { dy = dy * x + y; y *= x }
+      let result = valueWithPullback(at: x) { sequential($0, n, m, a, b, c) }
+      let slope = dy * (c ? 2 * y : 2)
+      precondition(result.value == (c ? y * y : y + y))
+      precondition(result.pullback(1) == slope && result.pullback(-2) == -2 * slope)
+    }
+  }
+}
+
 public protocol Factor: AnyObject {
   var factor: Float { get }
 }
@@ -123,6 +162,7 @@ func checkGenericLoop(_ f: any Factor) {
 struct Check {
   static func main() {
     let x: Float = 2
+    checkSequential(x)
     checkGenericLoop(Triple())
     for flag in [false, true] {
       for count in [0, 1, 3] {

@@ -48,14 +48,16 @@ private func getCapturedArgTypesTupleForClosure(
 //     case bbB((predecessor: _AD__$xxx_bbB__Pred__xxx, /* closure types */))
 //     case bbC((predecessor: _AD__$xxx_bbC__Pred__xxx, /* closure types */))
 //   }
-private func getBranchTracingEnumPreds(bteType: Type, in vjp: Function) -> [Type]? {
+private func getBranchTracingEnumPreds(bteType: Type, in vjp: Function, isLoopHeader: Bool) -> [Type]? {
   guard let enumCases = bteType.getEnumCases(in: vjp) else {
     return nil
   }
 
   var btePreds = [Type]()
   for enumCase in enumCases {
-    guard let payload = enumCase.payload, payload.isTuple else { return nil }
+    guard let payload = enumCase.payload else { return nil }
+    if isLoopHeader && !payload.isTuple { continue } // The backedge keeps its raw pointer.
+    guard payload.isTuple else { return nil }
     guard let firstTupleElementType = payload.tupleElements.first else {
       continue
     }
@@ -93,16 +95,17 @@ private func getBranchTracingEnumPreds(bteType: Type, in vjp: Function) -> [Type
 //     case bbE((/* closure types */))
 //   }
 func getBranchTracingEnumSpecializationQueue(
-  topBTEType: Type?, in vjp: Function, stopAtIndirectCases: Bool = false
+  topBTEType: Type?, in vjp: Function, stopAtIndirectCases: Bool, loopHeaders: [Type]
 ) -> [Type]? {
   guard let topBTEType else { return [] }
   var active = Set<Type>()
   var finished = Set<Type>()
   var bteSpecializationQueue = [Type]()
+  let headers = Set(loopHeaders)
 
   func visit(_ type: Type) -> Bool {
     if finished.contains(type) { return true }
-    guard let predecessors = getBranchTracingEnumPreds(bteType: type, in: vjp) else {
+    guard let predecessors = getBranchTracingEnumPreds(bteType: type, in: vjp, isLoopHeader: headers.contains(type)) else {
       // A loop edge carries its record indirectly. Keep this enum's layout intact.
       return stopAtIndirectCases
     }
@@ -117,7 +120,7 @@ func getBranchTracingEnumSpecializationQueue(
     return true
   }
 
-  return visit(topBTEType) ? bteSpecializationQueue : nil
+  return visit(topBTEType) && loopHeaders.allSatisfy(visit) ? bteSpecializationQueue : nil
 }
 
 // NOTE: this is adopted from lib/SILOptimizer/Differentiation/PullbackCloner.cpp.
@@ -186,7 +189,9 @@ private func specializedCaseLayout(
   _ enumCase: EnumCase, fields: [ClosureInBTE], specializedEnums: [Type: Type], context: FunctionPassContext
 ) -> (payloadType: AST.`Type`, nameSuffix: String) {
   assert(Set(fields.map(\.indexInPayload)).count == fields.count)
-  let oldPayloadTupleElementTypes = enumCase.payload!.tupleElements
+  let payload = enumCase.payload!
+  guard payload.isTuple else { return (payload.rawType, "") }
+  let oldPayloadTupleElementTypes = payload.tupleElements
   var nameSuffix = ""
   var newPayloadTupleElementTypes = [(label: Identifier, type: AST.`Type`)]()
 
@@ -231,7 +236,7 @@ private func autodiffSpecializeBranchTracingEnum(
   }
   guard cases.contains(where: { enumCase in
     if !fields(for: enumCase).isEmpty { return true }
-    guard let predecessor = enumCase.payload!.tupleElements.first else { return false }
+    guard let payload = enumCase.payload, payload.isTuple, let predecessor = payload.tupleElements.first else { return false }
     return specializedBTEDict[predecessor] != nil
   }) else { return nil }
 
