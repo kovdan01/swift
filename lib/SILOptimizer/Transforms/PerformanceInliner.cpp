@@ -734,18 +734,19 @@ static bool isProfitableToInlineAutodiffVJP(
   bool calleeHasBTE = capturesBranchTracingEnum(calleePullback);
   auto *callerPullbackWithBTE = callerInfo->pullbackWithBTE;
 
-  if (callerInfo->hasLoops)
-    return returnedInTuple && (calleeLoop->second || !calleeHasBTE);
   if (calleeLoop->second)
-    return returnedInTuple && !callerPullbackWithBTE;
+    return returnedInTuple && (callerInfo->hasLoops || !callerPullbackWithBTE);
 
-  // Let ADCS specialize the callee's enum before inlining. When the caller
-  // has no enum or returns the captured pullback in a tuple, ADCS can handle
-  // the nested captures in subsequent specialization rounds.
+  // Let ADCS specialize the callee's enum before inlining.
   if (calleeHasBTE)
     return false;
-  if (!callerPullbackWithBTE || returnedInTuple)
+  if (callerInfo->hasLoops) {
+    // ADCS can also specialize a helper's captures in the loop caller's BTE.
+    if (use != PullbackUse::StoredInEnum)
+      return returnedInTuple;
+  } else if (!callerPullbackWithBTE || returnedInTuple) {
     return true;
+  }
 
   // Leave the callee's function captures for ADCS to specialize first.
   auto isCallback = [](SILValue capture) {

@@ -190,6 +190,23 @@ public func scaled(_ x: Float, _ provider: any CoefficientProvider) -> Float {
 }
 
 @differentiable(reverse, wrt: x)
+func scaleBy(_ x: Float, _ coefficient: () -> Float) -> Float { coefficient() * x }
+
+// ADCS removes the helper callbacks from both the loop header and the exit BTE.
+// CHECK-LABEL: {{^}}// specialized pullback of scaledAroundLoop
+// CHECK-NOT:   apply {{.*}} : $@callee_guaranteed
+// CHECK:       apply {{.*}} : $@callee_guaranteed (@inout Float) -> Float
+// CHECK-NOT:   apply {{.*}} : $@callee_guaranteed
+// CHECK:       } // end sil function
+@differentiable(reverse, wrt: x)
+public func scaledAroundLoop(_ x: Float, _ count: Int, _ before: Bool, _ after: Bool,
+                             _ coefficient: () -> Float) -> Float {
+  var y = before ? scaleBy(x, coefficient) : x + x
+  for _ in 0..<count { y *= x }
+  return after ? scaleBy(y, coefficient) : y + y
+}
+
+@differentiable(reverse, wrt: x)
 public func inplaceScaledSquare(
   _ x: inout Float, _ flipSign: Bool, _ provider: any CoefficientProvider
 ) {
@@ -394,6 +411,17 @@ struct TestDriver {
         let scaled = valueWithPullback(at: Float(2), of: scaleLoop)
         expectEqual(2 * value, scaled.value)
         expectEqual(2 * derivative, scaled.pullback(1))
+
+        for before in [false, true] {
+          for after in [false, true] {
+            let pb = valueWithPullback(at: Float(2)) {
+              scaledAroundLoop($0, count, before, after, { 3 })
+            }
+            let factor = Float((before ? 3 : 2) * (after ? 3 : 2) * (1 << count))
+            expectEqual(2 * factor, pb.value)
+            expectEqual(-2 * Float(count + 1) * factor, pb.pullback(-2))
+          }
+        }
 
         let factor = Float(1) / Float(1 << count)
         let halved = valueWithPullback(at: Float(2), of: throughHalvingLoop)
