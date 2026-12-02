@@ -92,7 +92,9 @@ private func getBranchTracingEnumPreds(bteType: Type, in vjp: Function) -> [Type
 //   enum _AD__$xxx_bbD__Pred__xxx {
 //     case bbE((/* closure types */))
 //   }
-func getBranchTracingEnumSpecializationQueue(topBTEType: Type?, in vjp: Function) -> [Type]? {
+func getBranchTracingEnumSpecializationQueue(
+  topBTEType: Type?, in vjp: Function, stopAtIndirectCases: Bool = false
+) -> [Type]? {
   guard let topBTEType else { return [] }
   var active = Set<Type>()
   var finished = Set<Type>()
@@ -100,9 +102,11 @@ func getBranchTracingEnumSpecializationQueue(topBTEType: Type?, in vjp: Function
 
   func visit(_ type: Type) -> Bool {
     if finished.contains(type) { return true }
-    guard active.insert(type).inserted,
-          let predecessors = getBranchTracingEnumPreds(bteType: type, in: vjp)
-    else { return false }
+    guard let predecessors = getBranchTracingEnumPreds(bteType: type, in: vjp) else {
+      // A loop edge carries its record indirectly. Keep this enum's layout intact.
+      return stopAtIndirectCases
+    }
+    guard active.insert(type).inserted else { return false }
 
     for predecessor in predecessors {
       guard visit(predecessor) else { return false }
@@ -135,7 +139,7 @@ private func getBranchTracingEnumLoweredType(ed: EnumDecl, vjp: Function) -> Typ
   vjp.mapTypeIntoEnvironment(ed.declaredInterfaceType).canonical.loweredTypeWithAbstractionPattern(in: vjp)
 }
 
-private func getSourceFileFor(derivative: Function, context: FunctionPassContext) -> SourceFile {
+private func getSourceFileFor(derivative: Function, context: FunctionPassContext) -> SourceFile? {
   // Prefer the primary file so IRGen emits the specialized enum in this compilation unit.
   if let sourceFile = context.parentSourceFileOfAssociatedContext {
     return sourceFile
@@ -146,9 +150,8 @@ private func getSourceFileFor(derivative: Function, context: FunctionPassContext
         return sourceFile
       }
     }
-    assert(false)
     return nil
-  }!
+  }
 }
 
 private func cloneGenericParameters(
@@ -234,7 +237,7 @@ private func autodiffSpecializeBranchTracingEnum(
 
   let oldED = bteType.nominal as! EnumDecl
   // An imported enum's specialization belongs to the current module.
-  let sourceFile = getSourceFileFor(derivative: topVJP, context: context)
+  guard let sourceFile = getSourceFileFor(derivative: topVJP, context: context) else { return nil }
   let layouts = cases.map {
     specializedCaseLayout($0, fields: fields(for: $0), specializedEnums: specializedBTEDict, context: context)
   }

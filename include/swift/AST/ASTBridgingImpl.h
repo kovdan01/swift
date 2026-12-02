@@ -678,6 +678,14 @@ bool BridgedASTType::isTuple() const {
   return unbridged()->is<swift::TupleType>();
 }
 
+BridgedASTType BridgedASTType::replacingTupleElementType(
+    SwiftInt index, BridgedASTType elementType) const {
+  auto *tuple = unbridged()->castTo<swift::TupleType>();
+  llvm::SmallVector<swift::TupleTypeElt, 4> elements(tuple->getElements());
+  elements[index] = elements[index].getWithType(elementType.unbridged());
+  return {swift::TupleType::get(elements, tuple->getASTContext())};
+}
+
 bool BridgedASTType::isFunction() const {
   return unbridged()->is<swift::FunctionType>();
 }

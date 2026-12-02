@@ -3298,6 +3298,8 @@ struct BridgedASTType {
   BRIDGED_INLINE bool isMetatypeType() const;
   BRIDGED_INLINE bool isExistentialMetatypeType() const;
   BRIDGED_INLINE bool isTuple() const;
+  SWIFT_IMPORT_UNSAFE BRIDGED_INLINE BridgedASTType
+  replacingTupleElementType(SwiftInt index, BridgedASTType elementType) const;
   BRIDGED_INLINE bool isFunction() const;
   BRIDGED_INLINE bool isLoweredFunction() const;
   BRIDGED_INLINE bool isNoEscapeFunction() const;

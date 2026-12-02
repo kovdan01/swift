@@ -1,0 +1,266 @@
+// RUN: %target-sil-opt -enable-sil-verify-all -autodiff-closure-specialization %s -o - | %FileCheck %s
+
+// Captured before autodiff-closure-specialization in loop_context.swift.
+// The root record holds both the predecessor BTE and the final multiplication pullback.
+// CHECK: enum [[LEFT:_AD__[^ ]*_bb5__[^ ]*_spec_[^ ]+]] {
+// CHECK:   case bb3((predecessor: {{_AD__[^,]+}}, (Float, Float)))
+// CHECK: enum [[RIGHT:_AD__[^ ]*_bb4__[^ ]*_spec_[^ ]+]] {
+// CHECK:   case bb3((predecessor: {{_AD__[^,]+}}, (Float, Float)))
+// CHECK: enum [[ROOT:_AD__[^ ]*_bb6__[^ ]*_spec_[^ ]+]] {
+// CHECK:   case bb5((predecessor: [[LEFT]], ()))
+// CHECK:   case bb4((predecessor: [[RIGHT]], (Float, Float)))
+//
+// CHECK-LABEL: sil [ossa] @$s9LoopCases11rootSiblingyS2f_SfSbtFTJrSUUpSr :
+// CHECK:      [[META:%[0-9]+]] = metatype $@thick (predecessor: [[ROOT]], (Float) -> (Float, Float)).Type
+// CHECK-NEXT: [[OWNER:%[0-9]+]] = builtin "autoDiffCreateLinearMapContextWithType"([[META]])
+// CHECK:      [[RAW:%[0-9]+]] = builtin "autoDiffProjectTopLevelSubcontext"([[OWNER]])
+// CHECK-NEXT: [[ADDR:%[0-9]+]] = pointer_to_address [[RAW]] to [strict] $*(predecessor: [[ROOT]], @callee_guaranteed (Float) -> (Float, Float))
+// CHECK-NEXT: store {{%[0-9]+}} to [init] [[ADDR]]
+// CHECK:      partial_apply [callee_guaranteed] {{%[0-9]+}}([[OWNER]])
+//
+// CHECK-LABEL: // specialized pullback of rootSibling
+// CHECK:       [[READ:%[0-9]+]] = pointer_to_address {{.*}} to [strict] $*(predecessor: [[ROOT]], @callee_guaranteed (Float) -> (Float, Float))
+// CHECK-NEXT:  [[VALUE:%[0-9]+]] = load [copy] [[READ]]
+// CHECK-NEXT:  ([[PRED:%[0-9]+]], [[CLOSURE:%[0-9]+]]) = destructure_tuple [[VALUE]]
+// CHECK-NEXT:  {{%[0-9]+}} = apply [[CLOSURE]]
+// CHECK:       switch_enum [[PRED]], case #[[ROOT]].
+// CHECK:       apply {{%[0-9]+}}({{.*}}) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+// CHECK:       apply {{%[0-9]+}}({{.*}}) : $@callee_guaranteed (Float) -> (Float, Float)
+
+sil_stage canonical
+
+import Builtin
+import Swift
+import _Differentiation
+
+enum _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0 {
+  case bb2(Builtin.RawPointer)
+  case bb0(())
+}
+
+enum _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0 {
+  case bb1(Builtin.RawPointer)
+}
+
+enum _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0 {
+  case bb1(Builtin.RawPointer)
+}
+
+enum _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0 {
+  case bb3((predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, (Float) -> (Float, Float)))
+}
+
+enum _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0 {
+  case bb3((predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, (Float) -> (Float, Float)))
+}
+
+enum _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0 {
+  case bb5((predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, (Float) -> (Float, Float)))
+  case bb4((predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, (Float) -> (Float, Float)))
+}
+
+sil @$s9LoopCases13doubleAndReadyS2fzFTJpSpSSr : $@convention(thin) (Float, @inout Float, @owned @callee_guaranteed (@inout Float) -> Float) -> ()
+sil @$sS2fIegyl_TJSpSpSSrSP : $@convention(thin) (@inout Float, @guaranteed @callee_guaranteed (Float, @inout Float) -> ()) -> ()
+sil @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+sil @$sSf16_DifferentiationE13_vjpAddAssignyyt5value_S2fzc8pullbacktSfz_SftFZS2fzcfU_ : $@convention(thin) (@inout Float) -> Float
+sil @$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
+
+sil [ossa] @$s9LoopCases11rootSiblingyS2f_SfSbtFTJrSUUpSr : $@convention(thin) (Float, Float, Bool) -> (Float, @owned @callee_guaranteed (Float) -> Float) {
+bb0(%0 : $Float, %1 : $Float, %2 : $Bool):
+  %3 = metatype $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, (Float) -> (Float, Float)).Type
+  %4 = builtin "autoDiffCreateLinearMapContextWithType"(%3 : $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, (Float) -> (Float, Float)).Type) : $Builtin.NativeObject
+  %8 = struct_extract %0 : $Float, #Float._value
+  %11 = tuple ()
+  %12 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0.bb0!enumelt, %11 : $()
+  %13 = function_ref @$sSf16_DifferentiationE13_vjpAddAssignyyt5value_S2fzc8pullbacktSfz_SftFZS2fzcfU_ : $@convention(thin) (@inout Float) -> Float
+  %14 = thin_to_thick_function %13 : $@convention(thin) (@inout Float) -> Float to $@callee_guaranteed (@inout Float) -> Float
+  %15 = function_ref @$s9LoopCases13doubleAndReadyS2fzFTJpSpSSr : $@convention(thin) (Float, @inout Float, @owned @callee_guaranteed (@inout Float) -> Float) -> ()
+  %16 = function_ref @$sS2fIegyl_TJSpSpSSrSP : $@convention(thin) (@inout Float, @guaranteed @callee_guaranteed (Float, @inout Float) -> ()) -> ()
+  %17 = struct_extract %1 : $Float, #Float._value
+  %18 = builtin "fadd_FPIEEE32"(%8 : $Builtin.FPIEEE32, %8 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %21 = partial_apply [callee_guaranteed] %15(%14) : $@convention(thin) (Float, @inout Float, @owned @callee_guaranteed (@inout Float) -> Float) -> ()
+  %22 = partial_apply [callee_guaranteed] %16(%21) : $@convention(thin) (@inout Float, @guaranteed @callee_guaranteed (Float, @inout Float) -> ()) -> ()
+  %23 = builtin "fcmp_olt_FPIEEE32"(%18 : $Builtin.FPIEEE32, %17 : $Builtin.FPIEEE32) : $Builtin.Int1
+  %24 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()) (%12, %22)
+  cond_br %23, bb2, bb1
+
+bb1:
+  br bb6(%18 : $Builtin.FPIEEE32, %24 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()))
+
+bb2:
+  %27 = metatype $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, (inout Float) -> ()).Type
+  %28 = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  %29 = metatype $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, (Float) -> (Float, Float)).Type
+  br bb5(%18 : $Builtin.FPIEEE32, %24 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()))
+
+bb3:
+  br bb6(%49 : $Builtin.FPIEEE32, %55 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()))
+
+bb4:
+  br bb5(%49 : $Builtin.FPIEEE32, %55 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()))
+
+bb5(%33 : $Builtin.FPIEEE32, %34 : @owned $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())):
+  %35 = builtin "autoDiffAllocateSubcontextWithType"(%4 : $Builtin.NativeObject, %27 : $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, (inout Float) -> ()).Type) : $Builtin.RawPointer
+  %36 = pointer_to_address %35 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  store %34 to [init] %36 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  %38 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0.bb1!enumelt, %35 : $Builtin.RawPointer
+  %39 = struct $Float (%33 : $Builtin.FPIEEE32)
+  %40 = builtin "fmul_FPIEEE32"(%33 : $Builtin.FPIEEE32, %8 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %41 = partial_apply [callee_guaranteed] %28(%0, %39) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  %44 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)) (%38, %41)
+  %45 = builtin "autoDiffAllocateSubcontextWithType"(%4 : $Builtin.NativeObject, %29 : $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, (Float) -> (Float, Float)).Type) : $Builtin.RawPointer
+  %46 = pointer_to_address %45 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  store %44 to [init] %46 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %48 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0.bb2!enumelt, %45 : $Builtin.RawPointer
+  %49 = builtin "fadd_FPIEEE32"(%40 : $Builtin.FPIEEE32, %40 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %52 = partial_apply [callee_guaranteed] %15(%14) : $@convention(thin) (Float, @inout Float, @owned @callee_guaranteed (@inout Float) -> Float) -> ()
+  %53 = partial_apply [callee_guaranteed] %16(%52) : $@convention(thin) (@inout Float, @guaranteed @callee_guaranteed (Float, @inout Float) -> ()) -> ()
+  %54 = builtin "fcmp_olt_FPIEEE32"(%49 : $Builtin.FPIEEE32, %17 : $Builtin.FPIEEE32) : $Builtin.Int1
+  %55 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()) (%48, %53)
+  cond_br %54, bb4, bb3
+
+bb6(%57 : $Builtin.FPIEEE32, %58 : @owned $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())):
+  %59 = metatype $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, (inout Float) -> ()).Type
+  %60 = builtin "autoDiffAllocateSubcontextWithType"(%4 : $Builtin.NativeObject, %59 : $@thick (predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, (inout Float) -> ()).Type) : $Builtin.RawPointer
+  %61 = pointer_to_address %60 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  store %58 to [init] %61 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  %63 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0.bb1!enumelt, %60 : $Builtin.RawPointer
+  %64 = struct $Float (%57 : $Builtin.FPIEEE32)
+  %65 = builtin "fmul_FPIEEE32"(%57 : $Builtin.FPIEEE32, %8 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %66 = struct $Float (%65 : $Builtin.FPIEEE32)
+  %67 = function_ref @$sSf16_DifferentiationE12_vjpMultiply3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  %68 = partial_apply [callee_guaranteed] %67(%0, %64) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  %70 = struct_extract %2 : $Bool, #Bool._value
+  %71 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)) (%63, %68)
+  cond_br %70, bb7, bb8
+
+bb7:
+  %73 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0.bb3!enumelt, %71 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %74 = builtin "fmul_FPIEEE32"(%65 : $Builtin.FPIEEE32, %65 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %75 = struct $Float (%74 : $Builtin.FPIEEE32)
+  %76 = partial_apply [callee_guaranteed] %67(%66, %66) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  %77 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)) (%73, %76)
+  %78 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0.bb4!enumelt, %77 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  br bb9(%75 : $Float, %78 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0)
+
+bb8:
+  %80 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0.bb3!enumelt, %71 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %81 = builtin "fadd_FPIEEE32"(%65 : $Builtin.FPIEEE32, %65 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %82 = struct $Float (%81 : $Builtin.FPIEEE32)
+  %83 = function_ref @$sSf16_DifferentiationE7_vjpAdd3lhs3rhsSf5value_Sf_SftSfc8pullbacktSf_SftFZSf_SftSfcfU_ : $@convention(thin) (Float) -> (Float, Float)
+  %84 = thin_to_thick_function %83 : $@convention(thin) (Float) -> (Float, Float) to $@callee_guaranteed (Float) -> (Float, Float)
+  %85 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)) (%80, %84)
+  %86 = enum $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0.bb5!enumelt, %85 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  br bb9(%82 : $Float, %86 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0)
+
+bb9(%88 : $Float, %89 : @owned $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0):
+  %91 = struct_extract %88 : $Float, #Float._value
+  %92 = builtin "fmul_FPIEEE32"(%91 : $Builtin.FPIEEE32, %8 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %93 = struct $Float (%92 : $Builtin.FPIEEE32)
+  %94 = partial_apply [callee_guaranteed] %67(%0, %88) : $@convention(thin) (Float, Float, Float) -> (Float, Float)
+  %95 = function_ref @$s9LoopCases11rootSiblingyS2f_SfSbtFTJpSUUpSr : $@convention(thin) (Float, @guaranteed Builtin.NativeObject) -> Float
+  %96 = tuple $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)) (%89, %94)
+  %97 = builtin "autoDiffProjectTopLevelSubcontext"(%4 : $Builtin.NativeObject) : $Builtin.RawPointer
+  %98 = pointer_to_address %97 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  store %96 to [init] %98 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %100 = partial_apply [callee_guaranteed] %95(%4) : $@convention(thin) (Float, @guaranteed Builtin.NativeObject) -> Float
+  %101 = tuple (%93 : $Float, %100 : $@callee_guaranteed (Float) -> Float)
+  return %101 : $(Float, @callee_guaranteed (Float) -> Float)
+}
+
+sil private [ossa] @$s9LoopCases11rootSiblingyS2f_SfSbtFTJpSUUpSr : $@convention(thin) (Float, @guaranteed Builtin.NativeObject) -> Float {
+bb0(%0 : $Float, %1 : @guaranteed $Builtin.NativeObject):
+  %2 = float_literal $Builtin.FPIEEE32, 0x0
+  %6 = alloc_stack $Float, var, name "derivative of 'y' in scope at test/AutoDiff/validation-test/closure_specialization/loop_context.swift:32:27 (scope #1)"
+  %7 = struct $Float (%2 : $Builtin.FPIEEE32)
+  store %7 to [trivial] %6 : $*Float
+  %12 = builtin "autoDiffProjectTopLevelSubcontext"(%1 : $Builtin.NativeObject) : $Builtin.RawPointer
+  %13 = pointer_to_address %12 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %14 = load [copy] %13 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  (%15, %16) = destructure_tuple %14 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %17 = apply %16(%0) : $@callee_guaranteed (Float) -> (Float, Float)
+  destroy_value %16 : $@callee_guaranteed (Float) -> (Float, Float)
+  %19 = tuple_extract %17 : $(Float, Float), 0
+  %20 = tuple_extract %17 : $(Float, Float), 1
+  switch_enum %15 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0, case #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0.bb5!enumelt: bb1, case #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb6__Pred__src_0_wrt_0.bb4!enumelt: bb2
+
+bb1(%28 : @owned $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))):
+  (%29, %30) = destructure_tuple %28 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %31 = apply %30(%19) : $@callee_guaranteed (Float) -> (Float, Float)
+  destroy_value %30 : $@callee_guaranteed (Float) -> (Float, Float)
+  %33 = tuple_extract %31 : $(Float, Float), 0
+  %34 = tuple_extract %31 : $(Float, Float), 1
+  %35 = struct_extract %33 : $Float, #Float._value
+  %36 = builtin "fadd_FPIEEE32"(%35 : $Builtin.FPIEEE32, %2 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %37 = struct_extract %34 : $Float, #Float._value
+  %38 = builtin "fadd_FPIEEE32"(%37 : $Builtin.FPIEEE32, %36 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %42 = unchecked_enum_data %29 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb5__Pred__src_0_wrt_0.bb3!enumelt
+  br bb3(%38 : $Builtin.FPIEEE32, %42 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)))
+
+bb2(%44 : @owned $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))):
+  (%45, %46) = destructure_tuple %44 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %47 = apply %46(%19) : $@callee_guaranteed (Float) -> (Float, Float)
+  destroy_value %46 : $@callee_guaranteed (Float) -> (Float, Float)
+  %49 = tuple_extract %47 : $(Float, Float), 0
+  %50 = tuple_extract %47 : $(Float, Float), 1
+  %51 = struct_extract %49 : $Float, #Float._value
+  %52 = builtin "fadd_FPIEEE32"(%51 : $Builtin.FPIEEE32, %2 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %53 = struct_extract %50 : $Float, #Float._value
+  %54 = builtin "fadd_FPIEEE32"(%53 : $Builtin.FPIEEE32, %52 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %58 = unchecked_enum_data %45 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb4__Pred__src_0_wrt_0.bb3!enumelt
+  br bb3(%54 : $Builtin.FPIEEE32, %58 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float)))
+
+bb3(%60 : $Builtin.FPIEEE32, %61 : @owned $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))):
+  (%62, %63) = destructure_tuple %61 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %64 = builtin "fadd_FPIEEE32"(%60 : $Builtin.FPIEEE32, %2 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %65 = struct $Float (%64 : $Builtin.FPIEEE32)
+  %66 = apply %63(%65) : $@callee_guaranteed (Float) -> (Float, Float)
+  destroy_value %63 : $@callee_guaranteed (Float) -> (Float, Float)
+  %68 = tuple_extract %66 : $(Float, Float), 0
+  %69 = tuple_extract %66 : $(Float, Float), 1
+  %70 = struct_extract %68 : $Float, #Float._value
+  %71 = builtin "fadd_FPIEEE32"(%70 : $Builtin.FPIEEE32, %2 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %72 = struct_extract %20 : $Float, #Float._value
+  %73 = struct_extract %69 : $Float, #Float._value
+  %74 = builtin "fadd_FPIEEE32"(%73 : $Builtin.FPIEEE32, %72 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %75 = builtin "fadd_FPIEEE32"(%2 : $Builtin.FPIEEE32, %71 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %76 = struct $Float (%75 : $Builtin.FPIEEE32)
+  store %76 to [trivial] %6 : $*Float
+  %80 = unchecked_enum_data %62 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb3__Pred__src_0_wrt_0.bb1!enumelt
+  %81 = pointer_to_address %80 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  %82 = load [copy] %81 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  br bb4(%74 : $Builtin.FPIEEE32, %82 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()))
+
+bb4(%84 : $Builtin.FPIEEE32, %85 : @owned $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())):
+  (%86, %87) = destructure_tuple %85 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  %88 = apply %87(%6) : $@callee_guaranteed (@inout Float) -> ()
+  destroy_value %87 : $@callee_guaranteed (@inout Float) -> ()
+  %91 = load [trivial] %6 : $*Float
+  switch_enum %86 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, case #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0.bb2!enumelt: bb5, case #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0.bb0!enumelt: bb6, forwarding: @owned
+
+bb5(%96 : $Builtin.RawPointer):
+  %97 = pointer_to_address %96 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %98 = load [copy] %97 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  (%99, %100) = destructure_tuple %98 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> (Float, Float))
+  %102 = apply %100(%91) : $@callee_guaranteed (Float) -> (Float, Float)
+  destroy_value %100 : $@callee_guaranteed (Float) -> (Float, Float)
+  %104 = tuple_extract %102 : $(Float, Float), 0
+  %105 = tuple_extract %102 : $(Float, Float), 1
+  %106 = struct_extract %105 : $Float, #Float._value
+  %107 = builtin "fadd_FPIEEE32"(%106 : $Builtin.FPIEEE32, %84 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %108 = struct_extract %104 : $Float, #Float._value
+  %109 = builtin "fadd_FPIEEE32"(%2 : $Builtin.FPIEEE32, %108 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %110 = struct $Float (%109 : $Builtin.FPIEEE32)
+  store %110 to [trivial] %6 : $*Float
+  %114 = unchecked_enum_data %99 : $_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0, #_AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb2__Pred__src_0_wrt_0.bb1!enumelt
+  %115 = pointer_to_address %114 : $Builtin.RawPointer to [strict] $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  %116 = load [copy] %115 : $*(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ())
+  br bb4(%107 : $Builtin.FPIEEE32, %116 : $(predecessor: _AD__$s9LoopCases11rootSiblingyS2f_SfSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (@inout Float) -> ()))
+
+bb6(%118 : $()):
+  %119 = struct_extract %91 : $Float, #Float._value
+  %120 = builtin "fadd_FPIEEE32"(%119 : $Builtin.FPIEEE32, %84 : $Builtin.FPIEEE32) : $Builtin.FPIEEE32
+  %121 = struct $Float (%120 : $Builtin.FPIEEE32)
+  dealloc_stack %6 : $*Float
+  return %121 : $Float
+}
