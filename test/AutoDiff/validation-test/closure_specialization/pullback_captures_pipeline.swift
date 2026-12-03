@@ -7,6 +7,55 @@ import _Differentiation
 // CHECK:             case bb1((predecessor: _AD__$s3src23openedExistentialBranchyS2f_AA14PullbackMarker_pSbtF_bb1__Pred__src_0_wrt_0, @callee_guaranteed (Float) -> Float))
 // CHECK-LABEL:     {{^}}}
 
+// MARK: - Shared and direct indirect captures
+
+// CHECK:           {{^}}// reverse-mode derivative of stringShared
+// CHECK-LABEL:     {{^}}sil @$s3src12stringSharedyS2f_SSSbtFTJrSUUpSr :
+// CHECK-NOT:       } // end sil function
+// CHECK:             // function_ref specialized pullback of stringShared
+// CHECK-NEXT:        %[[#PB:]] = function_ref @$s3src12stringSharedyS2f_SSSbtFTJpSUUpSr00174_40$s3src12stringSharedyS2f_SSSbtFTJrSUUpSr$s3src048_AD__$s3src12stringSharedyS2f_SSSbtF_bb3__Pred__A58_0_wrt_0_spec_bb2_1_bb1_1_fb2174f7a7b31c2b83ee97df2316e876OD_ppCGEeIrfxeTf1nb_n :
+// CHECK-NEXT:        %[[#PULLBACK:]] = partial_apply {{.*}} %[[#PB]]{{[<(]}}
+// CHECK-NEXT:        %[[#RESULT:]] = tuple (%[[#]], %[[#PULLBACK]])
+// CHECK-NOT:       } // end sil function
+// CHECK:             return %[[#RESULT]]
+// CHECK-NEXT:      } // end sil function
+
+// CHECK:           {{^}}// specialized pullback of stringShared
+// CHECK-LABEL:     {{^}}sil private [signature_optimized_thunk] [heuristic_always_inline] @$s3src12stringSharedyS2f_SSSbtFTJpSUUpSr00174_40$s3src12stringSharedyS2f_SSSbtFTJrSUUpSr$s3src048_AD__$s3src12stringSharedyS2f_SSSbtF_bb3__Pred__A58_0_wrt_0_spec_bb2_1_bb1_1_fb2174f7a7b31c2b83ee97df2316e876OD_ppCGEeIrfxeTf1nb_n :
+// CHECK-NOT:         apply {{.*}} : $@callee_guaranteed
+// CHECK:           } // end sil function
+
+@differentiable(reverse, wrt: (x, y))
+public func labeled<T>(_ x: Float, _ y: Float, _ value: T) -> Float {
+  2 * x + 3 * y
+}
+
+@derivative(of: labeled, wrt: (x, y))
+@inline(__always)
+public func vjpLabeled<T>(
+  _ x: Float, _ y: Float, _ value: T
+) -> (value: Float, pullback: (Float) -> (Float, Float)) {
+  (2 * x + 3 * y, { seed in withExtendedLifetime(value) { (2 * seed, 3 * seed) } })
+}
+
+// Mutually exclusive predecessor payloads share one indirect capture allocation.
+// Cleanup must deallocate it only once.
+@differentiable(reverse, wrt: x)
+public func stringShared(_ x: Float, _ name: String, _ flag: Bool) -> Float {
+  let y = labeled(x, Float(1), name)
+  let z = x * x
+  if flag { return y * z }
+  return y + z
+}
+
+// Differentiating both inputs avoids a subset thunk and tests the direct
+// call with an indirect String capture.
+@differentiable(reverse, wrt: (x, y))
+public func stringDirect(_ x: Float, _ y: Float, _ name: String, _ flag: Bool) -> Float {
+  if flag { return labeled(x, y, name) }
+  return x * y
+}
+
 // MARK: - Generic metatype captures
 
 // CHECK:           {{^}}// reverse-mode derivative of genericBranch<A>(_:_:_:)
