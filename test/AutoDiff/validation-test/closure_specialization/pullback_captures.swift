@@ -195,12 +195,18 @@ public struct Accumulator: Differentiable {
 }
 
 // The accessor pullback is formed by partial_apply and invoked as a coroutine.
-// CHECK:           {{^}}// pullback of mutateAndBranch(_:_:)
-// CHECK-LABEL:     sil private @$s3src15mutateAndBranchyS2f_SbtFTJpSUpSr :
-// CHECK:           bb[[#]]({{.*}}, %[[#STORED_CALLBACK:]] : $@callee_guaranteed (@inout Accumulator.TangentVector) -> (), %[[#MULTIPLY:]] : $@callee_guaranteed (@inout Float) -> Float):
+// CHECK:           {{^}}// specialized pullback of mutateAndBranch(_:_:)
+// CHECK-LABEL:     sil private @$s3src15mutateAndBranchyS2f_SbtFTJpSUpSr00177_40$s3src15mutateAndBranchyS2f_SbtFTJrSUpSr$s3src049_AD__$s3src15mutateAndBranchyS2f_SbtF_bb3__Pred__A60_0_wrt_0_spec_bb2_1_bb1_1_2_bc2299ef5392fc644eb19af9e5bc2550OD_dyHJFeivfAeTf1nb_nTf4ng_n :
+// CHECK-NOT:       } // end sil function
+// CHECK:           bb[[#]]({{.*}}, %[[#PAYLOAD:]] : $((), @callee_guaranteed (@inout Accumulator.TangentVector) -> (), (Float, Float))):
+// CHECK-NEXT:        %[[#STORED_CALLBACK:]] = tuple_extract %[[#PAYLOAD]], 1
+// CHECK-NEXT:        %[[#CAPTURES:]] = tuple_extract %[[#PAYLOAD]], 2
 // CHECK-NEXT:        %[[#ACCESSOR:]] = convert_function %[[#STORED_CALLBACK]] to $@yield_once
 // CHECK-NEXT:        (%[[#YIELD:]], %[[#TOKEN:]]) = begin_apply %[[#ACCESSOR]]
-// CHECK-NEXT:        %[[#]] = apply %[[#MULTIPLY]](%[[#YIELD]])
+// CHECK-NEXT:        %[[#]] = tuple_extract %[[#CAPTURES]], 0
+// CHECK-NEXT:        %[[#]] = tuple_extract %[[#CAPTURES]], 1
+// CHECK:             builtin "fmul_FPIEEE32"
+// CHECK:             store %[[#]] to %[[#YIELD]]
 // CHECK:             end_apply %[[#TOKEN]]
 // CHECK:           } // end sil function
 
@@ -227,12 +233,18 @@ struct Pair: Differentiable {
 
 // With two yields, end_apply produces the accessor pullback. It shares a
 // payload with the statically known multiply-assign pullback.
-// CHECK:           {{^}}// pullback of mutateSelected(_:_:_:)
-// CHECK-LABEL:     sil private @$s3src14mutateSelectedyS2f_S2btFTJpSUUpSr :
-// CHECK:           bb[[#]]({{.*}}, %[[#STORED_CALLBACK:]] : $@callee_guaranteed (@inout Pair.TangentVector) -> (), %[[#MULTIPLY:]] : $@callee_guaranteed (@inout Float) -> Float):
+// CHECK:           {{^}}// specialized pullback of mutateSelected(_:_:_:)
+// CHECK-LABEL:     sil private @$s3src14mutateSelectedyS2f_S2btFTJpSUUpSr00170_41$s3src14mutateSelectedyS2f_S2btFTJrSUUpSr$s3src049_AD__$s3src14mutateSelectedyS2f_S2btF_bb3__Pred__A52_0_wrt_0_spec_bb1_1_8e661c2cbf5273a4eeb6cdb33915f443OD_FdCICewnfteTf1nb_nTf4ng_n :
+// CHECK-NOT:       } // end sil function
+// CHECK:           bb[[#]]({{.*}}, %[[#PAYLOAD:]] : $((), @callee_guaranteed (@inout Pair.TangentVector) -> (), (Float, Float))):
+// CHECK-NEXT:        %[[#STORED_CALLBACK:]] = tuple_extract %[[#PAYLOAD]], 1
+// CHECK-NEXT:        %[[#CAPTURES:]] = tuple_extract %[[#PAYLOAD]], 2
 // CHECK-NEXT:        %[[#ACCESSOR:]] = convert_function %[[#STORED_CALLBACK]] to $@yield_once
 // CHECK-NEXT:        (%[[#YIELD:]], %[[#TOKEN:]]) = begin_apply %[[#ACCESSOR]]
-// CHECK-NEXT:        %[[#]] = apply %[[#MULTIPLY]](%[[#YIELD]])
+// CHECK-NEXT:        %[[#]] = tuple_extract %[[#CAPTURES]], 0
+// CHECK-NEXT:        %[[#]] = tuple_extract %[[#CAPTURES]], 1
+// CHECK:             builtin "fmul_FPIEEE32"
+// CHECK:             store %[[#]] to %[[#YIELD]]
 // CHECK:             end_apply %[[#TOKEN]]
 // CHECK:           } // end sil function
 
