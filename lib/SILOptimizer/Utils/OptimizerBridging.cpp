@@ -596,6 +596,13 @@ BridgedDeclObj BridgedPassContext::createSingleElementEnumCase(
   return {static_cast<Decl *>(EnumCaseDecl::create(SourceLoc(), {element}, element->getParentEnum()))};
 }
 
+BridgedOwnedString BridgedPassContext::mangleWithAutoDiffBranchTracingEnum(
+    BridgedType enumType, SwiftInt argIdx, BridgedFunction vjp,
+    BridgedFunction pullback) const {
+  return BridgedOwnedString(Mangle::mangleAutoDiffSpecializedPullback(
+      pullback.getFunction(), vjp.getFunction(), enumType.unbridged(), argIdx));
+}
+
 BridgedOwnedString BridgedPassContext::mangleAutoDiffBranchTracingEnum(
     BridgedStringRef prefix, BridgedASTType schema, BridgedFunction vjp,
     BridgedSourceFile sourceFile) const {

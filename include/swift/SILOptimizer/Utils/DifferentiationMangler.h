@@ -34,6 +34,10 @@ std::string mangleAutoDiffSpecializedBranchTracingEnum(
     StringRef prefix, CanType schema, CanGenericSignature signature,
     StringRef fileDiscriminator);
 
+/// Identify a rewritten pullback by its originating VJP and specialized enum.
+std::string mangleAutoDiffSpecializedPullback(
+    SILFunction *pullback, SILFunction *vjp, SILType enumType, unsigned argIndex);
+
 /// A mangler for generated differentiation functions.
 class DifferentiationMangler : public ASTMangler {
 public:
