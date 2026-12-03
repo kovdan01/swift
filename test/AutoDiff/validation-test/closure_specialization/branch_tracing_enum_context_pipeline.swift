@@ -7,12 +7,12 @@ import _Differentiation
 
 // MARK: - Distinct branch tracing enums for bound generic arguments
 
-// BTE-LABEL:      {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_0fe4de263f3818ca73007b412f4c9105 {
-// BTE:              case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
-// BTE-LABEL:      {{^}}}
-
 // BTE-LABEL:      {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_b3709be8585a7316f5dbd88ca7219180 {
 // BTE:              case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<Int>, (Float, Float)))
+// BTE-LABEL:      {{^}}}
+
+// BTE-LABEL:      {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_0fe4de263f3818ca73007b412f4c9105 {
+// BTE:              case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
 // BTE-LABEL:      {{^}}}
 
 // The VJPs are already concrete, but their shared enum declaration still has a
@@ -34,16 +34,8 @@ public func stringGradient(_ x: Float) -> Float {
 
 // MARK: - Nested branch tracing enums with a captureless inner pullback
 
-// BTE-LABEL:      {{^}}enum _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb4_1_bb3_1_2_9f1d3019589d871607fb6ddad3f24f00 {
-// BTE:              case bb3((predecessor: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb3__Pred__src_0_wrt_0_l<String>, (Float, Float), (_: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l<Int>)))
-// BTE-LABEL:      {{^}}}
-
-// BTE-LABEL:      {{^}}enum _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb4_1_bb3_1_2_56c63c6b63f8402250de01b525ce237a {
-// BTE:              case bb3((predecessor: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb3__Pred__src_0_wrt_0_l<Double>, (Float, Float), (_: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l<Int>)))
-// BTE-LABEL:      {{^}}}
-
-// Early inlining nests Int's branch tracing enum inside the String and Double
-// VJPs. ADCS must preserve its captureless callback and enum type.
+// The Int VJP specializes before inlining. The later ADCS pass nests its
+// specialized enum inside the String and Double enums.
 @differentiable(reverse, wrt: x)
 public func nestedEnum<T>(_ x: Float, _ type: T.Type, _ flag: Bool) -> Float {
   if T.self == Int.self { return x + x }
@@ -285,6 +277,14 @@ public func mutateSelected(_ x: Float, _ chooseFirst: Bool, _ scale: Bool) -> Fl
 // BTE-LABEL:      {{^}}enum _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb6__Pred__src_0_wrt_0_spec_bb4_1_a21bfbc2aee785c0d291df8bb5a2714d {
 // BTE-NEXT:         case bb5((predecessor: _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb5__Pred__src_0_wrt_0_spec_1c3bc5f6a0febba1927feaf3d445006d))
 // BTE:              case bb4((predecessor: _AD__$s3src18nestedPredecessorsyS2f_S2btF_bb4__Pred__src_0_wrt_0_spec_80780696f8ec2717c7c10710c230b8b5, (Float, Float)))
+// BTE-LABEL:      {{^}}}
+
+// BTE-LABEL:      {{^}}enum _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb4_1_bb3_1_ad3264ff39c67bb18691828c755acc1c_spec_bb3_2_9b5034316ce8079c0a421e596a312166 {
+// BTE:              case bb3((predecessor: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb3__Pred__src_0_wrt_0_l<String>, (Float, Float), (_: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb1_1_338079813727c78ece53438d10eb7788)))
+// BTE-LABEL:      {{^}}}
+
+// BTE-LABEL:      {{^}}enum _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb4_1_bb3_1_9f096798b1d862fa738c24acecf86da8_spec_bb3_2_9501a0b07f61044a09cf279bf701c348 {
+// BTE:              case bb3((predecessor: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb3__Pred__src_0_wrt_0_l<Double>, (Float, Float), (_: _AD__$s3src10nestedEnumyS2f_xmSbtlF_bb5__Pred__src_0_wrt_0_l_spec_bb1_1_338079813727c78ece53438d10eb7788)))
 // BTE-LABEL:      {{^}}}
 
 // CHECK:           {{^}}// reverse-mode derivative of sparse(_:_:)

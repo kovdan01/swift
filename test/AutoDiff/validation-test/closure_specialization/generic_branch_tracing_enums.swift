@@ -11,13 +11,13 @@ var tests = TestSuite("GenericBranchTracingEnums")
 
 // MARK: - Concrete instantiations of a generic branch tracing enum
 
-// CHECK-LABEL:     {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_676b236014c412bb2c7e220afe107f49 {
-// CHECK-NEXT:        case bb2((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb2__Pred__src_0_wrt_0_l<String>, ()))
-// CHECK:             case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
-// CHECK-LABEL:     {{^}}}
 // CHECK-LABEL:     {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_ae1a6633f541337b55a1f7f365d2594d {
 // CHECK-NEXT:        case bb2((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb2__Pred__src_0_wrt_0_l<Int>, ()))
 // CHECK:             case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<Int>, (Float, Float)))
+// CHECK-LABEL:     {{^}}}
+// CHECK-LABEL:     {{^}}enum _AD__$s3src6branchyS2f_xmtlF_bb3__Pred__src_0_wrt_0_l_spec_bb2_1_bb1_1_676b236014c412bb2c7e220afe107f49 {
+// CHECK-NEXT:        case bb2((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb2__Pred__src_0_wrt_0_l<String>, ()))
+// CHECK:             case bb1((predecessor: _AD__$s3src6branchyS2f_xmtlF_bb1__Pred__src_0_wrt_0_l<String>, (Float, Float)))
 // CHECK-LABEL:     {{^}}}
 
 // The concrete VJP returns a pullback that captures an instantiation of the
