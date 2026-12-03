@@ -53,3 +53,28 @@ public func condTuple(_ x: Float) -> Float {
   }
   return y.0 + y.1 - z.0 + z.1
 }
+
+@differentiable(reverse)
+func throwing(input: Float) throws -> Float {
+  return input
+}
+
+// CHECK:           {{^}}// reverse-mode derivative of catching(input:)
+// CHECK-LABEL:     {{^}}sil @$s3src8catching5inputS2f_tFTJrSpSr :
+// CHECK:             enum $Optional<()>, #Optional.some!enumelt
+// CHECK:             // function_ref specialized pullback of catching(input:)
+// CHECK-NEXT:        %[[#CATCH_PB:]] = function_ref @$s3src8catching5inputS2f_tFTJpSpSr00152_34$s3src8catching5inputS2f_tFTJrSpSr$s3src044_AD__$s3src8catching5inputS2f_tF_bb4__Pred__A46_0_wrt_0_spec_cf0eafc7039c74234f57e729391ab893OD_HvAHEddAebeTf1nb_n :
+// CHECK-NEXT:        %[[#]] = partial_apply {{.*}} %[[#CATCH_PB]](%[[#]]) : $@convention(thin) (Float, @owned _AD__$s3src8catching5inputS2f_tF_bb4__Pred__src_0_wrt_0_spec_cf0eafc7039c74234f57e729391ab893) -> Float
+// CHECK:           } // end sil function
+
+@differentiable(reverse)
+public func catching(input: Float) -> Float {
+  do {
+    if input > 1 {
+      return try throwing(input: input)
+    }
+    return 2
+  } catch {
+    return 0
+  }
+}
